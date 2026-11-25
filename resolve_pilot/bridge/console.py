@@ -131,8 +131,9 @@ on run
 		try
 			set state to my attempt(__TEXT__)
 		on error msg number n
-			-- no Accessibility permission will not get better by trying again: say so
-			if msg contains "assistive access" or n is -25211 then error msg number n
+			-- no Accessibility permission, or no permission to control System Events
+			-- (-1743), will not get better by trying again: say so
+			if msg contains "assistive access" or n is -25211 or n is -1743 then error msg number n
 			set state to "UNSTEADY"
 		end try
 		if state is "SENT" or state starts with "READY" then exit repeat
@@ -221,10 +222,16 @@ end run
 '''
 
 _NO_PERMISSION = ("assistive access", "-25211")
+_NO_AUTOMATION = ("-1743", "not authorised to send apple events", "not authorized to send apple events")
 
 
 def _no_permission(error: str) -> bool:
     return any(mark in error for mark in _NO_PERMISSION)
+
+
+def _no_automation(error: str) -> bool:
+    low = error.lower()
+    return any(mark in low for mark in _NO_AUTOMATION)
 
 
 def _type(text: str, own_key: bool = False) -> str:
@@ -404,7 +411,7 @@ def _resolve_pid() -> int | None:
                              capture_output=True, text=True, timeout=2.0, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    found = re.search(r'"pid"\s*=\s*(\d+)', out)
+    found = re.search(r'(?:"pid"|\bpid)\s*=\s*(\d+)', out)
     return int(found.group(1)) if found else None
 
 
@@ -442,6 +449,38 @@ class _Quiet:
 
     def forget(self) -> None:
         self.pid, self.found = None, None
+
+    def open_window(self) -> bool:
+        """Open Workspace > Console through Accessibility (when System Events is blocked)."""
+        if not self.enabled():
+            return False
+        pid = _resolve_pid()
+        if not pid:
+            return False
+        try:
+            if self._console():
+                return True
+            app = ax.application(pid)
+            bar = app.get("AXMenuBar")
+            for bar_item in (bar.get("AXChildren") or []) if isinstance(bar, ax.Element) else []:
+                if not isinstance(bar_item, ax.Element) or bar_item.get("AXTitle") != "Workspace":
+                    continue
+                menus = bar_item.get("AXChildren") or []
+                menu = menus[0] if menus and isinstance(menus[0], ax.Element) else None
+                for item in (menu.get("AXChildren") or []) if menu else []:
+                    if isinstance(item, ax.Element) and item.get("AXTitle") == "Console":
+                        if item.get("AXEnabled") is False:
+                            return False
+                        item.perform("AXPress")
+                        deadline = time.monotonic() + 3.0
+                        while time.monotonic() < deadline:
+                            time.sleep(0.1)
+                            if self._console():
+                                return True
+                        return False
+        except ax.AXError:
+            self.forget()
+        return False
 
     def _console(self):
         """(window, input, output), looked up again when what was kept no longer answers.
@@ -596,7 +635,10 @@ def _check() -> ConsoleStatus:
         if _no_permission(str(e)):
             return ConsoleStatus(False, automatic, "This server may not use other apps' windows yet. "
                                  + permission_hint("Accessibility"))
-        return ConsoleStatus(False, automatic, f"Resolve's windows could not be read: {e}")
+        if _no_automation(str(e)) and _quiet.enabled():
+            found = "OK" if _resolve_pid() else "NOTRUNNING"
+        else:
+            return ConsoleStatus(False, automatic, f"Resolve's windows could not be read: {e}")
     if found != "OK":
         return ConsoleStatus(False, automatic, "DaVinci Resolve is not running. "
                              "setup_bridge(action='start') starts it.")
@@ -658,6 +700,12 @@ _TYPE_ERRORS = {
     "NORETURN": "Return did not reach Resolve's Console: the line stayed in its input, so nothing "
                 "ran, and it was taken out again. If the user is typing or clicking, ask them to "
                 "pause, then try again. " + MODAL_HINT,
+    "NOAUTOMATION": "Resolve's Console could not be reached with Resolve in the background (it is "
+                    "closed, or the Project Manager or a dialog is in front of it), and macOS does "
+                    "not let this server control System Events, the other way to reach it (-1743). "
+                    "Close the Project Manager or the dialog and open Workspace > Console in "
+                    "Resolve, then try again; or allow the app that runs this server to control "
+                    "System Events in System Settings > Privacy & Security > Automation.",
 }
 # A line still in the input this long after Return, in this many looks in a row, was not
 # run: the Console empties its input before it runs a line (measured on 21.2.0 Free).
@@ -690,6 +738,11 @@ def _press(text: str, own_key: bool = False) -> bool:
         if _no_permission(str(e)):
             raise ConsoleUnavailable("This server may not use other apps' windows. "
                                      + permission_hint("Accessibility")) from None
+        if _no_automation(str(e)) and _quiet.enabled():
+            _activate(RESOLVE_BUNDLE_ID)
+            if _quiet.open_window() and _quiet.type(text) is True:
+                return False
+            raise ConsoleError(_TYPE_ERRORS["NOAUTOMATION"]) from None
         if "timed out" in str(e):
             raise ConsoleError(_TYPE_ERRORS["NOTFRONT"] + " (Resolve did not react for 30 seconds.)") from None
         raise ConsoleError(f"Resolve's Console could not be typed into: {e}") from None
