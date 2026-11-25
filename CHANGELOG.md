@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Console channel on macOS when System Events Apple events are denied (-1743). This macOS prints `pid = N` and `bundleID="..."` with no quotes, and the Console is still typed through Accessibility. `send_keystroke` and menu-driven tools still need System Events and return that error.
+- `append_clips` no longer reports success when Resolve refuses the requested timeline frame rate. On 21.2.0 Free, `SetSetting` of `23.976` or `29.97` returns false and the timeline stays at the project rate; the tool now returns `ok: false` and appends nothing. The whole-number strings `24`, `25` and `30` still apply after `useCustomSettings` is `1`.
+
+### Changed
+- Measured on 21.2.0 Free: the Console Lua has no file transport. The probe `print(type(io), type(ffi), type(bmd), bmd and type(bmd.readfile), bmd and type(bmd.writefile), type(fusion), type(require), type(load), type(loadstring), type(os), os and type(os.getenv), type(bmd and bmd.getusing))` printed, tab-separated, `nil`, `nil`, `table`, `nil`, `nil`, `userdata`, `nil`, `function`, `function`, `table`, `function`, `function`. `fusion:LoadComp` can read a `.comp`; nothing can write one. No bridge backend was added.
+- Verified on 21.2.0 Free through the console channel: `set_clip_color` colors the clips and leaves a cross dissolve uncolored; `run_lua` captures print and keeps a request global for the next call; `add_markers` on a 23.976 timeline and a 29.97 drop-frame timeline, both created by FCPXML import (a 60 s marker at frame 1439 / `00:00:59:23`, and at frame 1798 / `00:00:59;28`). `send_keystroke` and `open_ai_feature` were not verified: System Events returns -1743. Smart reframe and voice isolation return `ok: false` and open no dialog.
+
 ## 0.3.2
 
 ### Changed
