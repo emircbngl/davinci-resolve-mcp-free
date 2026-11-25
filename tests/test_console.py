@@ -732,14 +732,71 @@ def test_the_quiet_way_can_be_off(resolve_ui, monkeypatch, why):
 
 
 def test_resolves_process_is_asked_of_the_system(monkeypatch):
-    answers = iter(['"pid"=95956\n', "", "garbage"])
+    # macOS 26 lsappinfo -app prints unquoted `pid = 45340` instead of `"pid"=95956`.
+    answers = iter(['"pid"=95956\n', "    pid = 45340 !cgsConnection\n", "", "garbage"])
     monkeypatch.setattr(console.subprocess, "run", lambda cmd, **kw: SimpleNamespace(stdout=next(answers)))
-    assert console._resolve_pid() == 95956 and console._resolve_pid() is None and console._resolve_pid() is None
+    assert (console._resolve_pid() == 95956 and console._resolve_pid() == 45340
+            and console._resolve_pid() is None and console._resolve_pid() is None)
 
     def gone(cmd, **kw):
         raise FileNotFoundError(cmd[0])
     monkeypatch.setattr(console.subprocess, "run", gone)
     assert console._resolve_pid() is None
+
+
+def test_console_works_via_ax_when_system_events_automation_is_denied(resolve_ui, monkeypatch):
+    # Measured on macOS 26 under an agent host app: AXIsProcessTrusted is true, DaVinci Resolve
+    # activation works, and System Events AppleEvents fail with -1743.
+    ui = resolve_ui
+    denied = UIAutomationError(
+        "osascript failed (exit 1): execution error: Not authorised to send Apple events to System Events. (-1743)")
+    _a_mac_with_resolve(monkeypatch, probe=denied)
+    monkeypatch.setattr(console, "_quiet", ui.quiet)
+    monkeypatch.setattr(console, "_resolve_pid", lambda: ui.pid)
+    assert console.status(refresh=True).usable is True
+
+    # Even when the Console starts closed, AXMenuBar Workspace > Console opens it without System Events.
+    console_win = ui.window
+    ui.app.attributes.update(AXFocusedWindow=ui.main, AXWindows=[ui.main])
+    console_item = El("AXMenuItem", AXTitle="Console", AXEnabled=True)
+    console_item.on_perform = lambda: ui.app.attributes.update(
+        AXFocusedWindow=console_win, AXWindows=[ui.main, console_win])
+    ws_menu = El("AXMenu", AXChildren=[console_item])
+    ws_bar_item = El("AXMenuBarItem", AXTitle="Workspace", AXChildren=[ws_menu])
+    ui.app.attributes["AXMenuBar"] = El("AXMenuBar", AXChildren=[ws_bar_item])
+    monkeypatch.setattr(console, "_activate", lambda bundle, settle_seconds=1.5: None)
+    monkeypatch.setattr(console, "_frontmost", lambda: OTHER_APP)
+    monkeypatch.setattr(console, "_type", lambda text, own_key=False: (_ for _ in ()).throw(denied))
+
+    assert console._press("return 1") is False
+    assert console_item.performed == ["AXPress"]
+    assert ui.keys == [(4242, "return 1")]
+
+    monkeypatch.setattr(console, "_resolve_pid", lambda: None)
+    st = console.status(refresh=True)
+    assert not st.usable and "not running" in st.detail
+
+
+def test_a_console_out_of_reach_without_system_events_is_said_so(resolve_ui, monkeypatch):
+    # Measured on 21.2.0 Free (macOS 27): with the Project Manager in front the Console is
+    # neither Resolve's focused window nor openable from the menu, and System Events is
+    # refused. The call says what to do instead of "windows kept changing".
+    ui = resolve_ui
+    denied = UIAutomationError("osascript failed (exit 1): Not authorised to send Apple events to System Events. (-1743)")
+    _a_mac_with_resolve(monkeypatch, probe=denied)
+    monkeypatch.setattr(console, "_quiet", ui.quiet)
+    monkeypatch.setattr(console, "_resolve_pid", lambda: ui.pid)
+    manager = El("AXWindow", AXTitle="Project Manager", AXChildren=[El("AXSplitGroup")])
+    ui.app.attributes.update(AXFocusedWindow=manager, AXWindows=[manager])
+    item = El("AXMenuItem", AXTitle="Console", AXEnabled=False)
+    ui.app.attributes["AXMenuBar"] = El("AXMenuBar", AXChildren=[
+        El("AXMenuBarItem", AXTitle="Workspace", AXChildren=[El("AXMenu", AXChildren=[item])])])
+    monkeypatch.setattr(console, "_activate", lambda bundle, settle_seconds=1.5: None)
+    monkeypatch.setattr(console, "_frontmost", lambda: OTHER_APP)
+    monkeypatch.setattr(console, "_type", lambda text, own_key=False: (_ for _ in ()).throw(denied))
+    with pytest.raises(console.ConsoleError, match="Project Manager.*System Events.*Automation"):
+        console._press("return 1")
+    assert item.performed == [] and ui.keys == []
 
 
 def test_text_survives_the_way_to_accessibility_and_back():
@@ -866,6 +923,11 @@ def test_return_is_pressed_only_with_the_focus_in_the_console():
     assert script.count("key code 36") == 1 and guard < script.index("key code 36")
     assert script.index("if steady < 3 then return") < script.index("set value of input")
     assert "keystroke" not in script and "clipboard" not in script
+    # Errors that trying again cannot cure are raised, not turned into UNSTEADY: no
+    # Accessibility permission, and System Events refused to this app (-1743; measured on
+    # macOS 27 with Resolve 21.2.0 Free: the call failed as "windows kept changing").
+    handler = script[script.index("on error msg number n"):script.index('set state to "UNSTEADY"')]
+    assert "-25211" in handler and "-1743" in handler and "error msg number n" in handler
     # Raising the Console renumbers Resolve's windows: it is looked up again before use.
     raised = script.index('perform action "AXRaise"')
     assert raised < script.index("set w to my consoleWindow()", raised) < script.index("set input to")

@@ -142,6 +142,32 @@ def test_frontmost_bundle_id_parses_lsappinfo(monkeypatch):
     assert argv[1] == ["lsappinfo", "info", "-only", "bundleid", "ASN:0x0-0x12345:"]
 
 
+def test_frontmost_bundle_id_parses_macos26_bundleid_format(monkeypatch):
+    class Result:
+        def __init__(self, stdout):
+            self.stdout, self.returncode = stdout, 0
+
+    responses = [Result("ASN:0x0-0x192192:\n"),
+                 Result('[ NULL ]  ASN:0x0-0x192192: (in front)\n    bundleID="com.blackmagic-design.DaVinciResolve"\n')]
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: responses.pop(0))
+    assert applescript.frontmost_bundle_id() == applescript.RESOLVE_BUNDLE_ID
+
+
+def test_is_resolve_running_falls_back_to_lsappinfo_on_appleevents_denial(monkeypatch):
+    class Result:
+        def __init__(self, stdout):
+            self.stdout, self.returncode = stdout, 0
+
+    def denied(*_a, **_k):
+        raise applescript.UIAutomationError("Not authorised to send Apple events to System Events. (-1743)")
+
+    monkeypatch.setattr(applescript, "osascript", denied)
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: Result("    pid = 45340 !cgsConnection\n"))
+    assert applescript.is_resolve_running() is True
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: Result(""))
+    assert applescript.is_resolve_running() is False
+
+
 def test_frontmost_bundle_id_survives_missing_lsappinfo(monkeypatch):
     def run(*_a, **_k):
         raise FileNotFoundError("lsappinfo")
