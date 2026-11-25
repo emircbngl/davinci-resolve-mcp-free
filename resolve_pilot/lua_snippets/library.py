@@ -2111,9 +2111,21 @@ if new_name then
   end
   created = true
   if new_fps then
-    -- A timeline's own frame rate can only be set while it is empty.
+    -- Own frame rate only while empty. 21.2.0 Free keeps whole-number strings
+    -- ("24", "25", "30") after useCustomSettings "1" and refuses 23.976 / 29.97.
     try(timeline, "SetSetting", "useCustomSettings", "1")
-    fps_applied = try(timeline, "SetSetting", "timelineFrameRate", tostring(new_fps)) and true or false
+    local set_ok = try(timeline, "SetSetting", "timelineFrameRate", tostring(new_fps))
+    set_ok = set_ok and true or false
+    local got = tonumber(timeline:GetSetting("timelineFrameRate"))
+    local kept = got or tonumber(project:GetSetting("timelineFrameRate")) or 24
+    if not set_ok or (got and math.abs(got - new_fps) > 0.01) then
+      return {{ok = false, appended = 0, failed = 0, clips = {{}},
+        error = string.format("Resolve kept timeline '%s' at %s fps; it refused the requested %s. Nothing was appended.",
+          timeline:GetName(), tostring(kept), tostring(new_fps)),
+        timeline = {{name = timeline:GetName(), created = true, fps = kept,
+          fps_applied = false, requested_fps = new_fps}}}}
+    end
+    fps_applied = true
   end
 elseif want_name then
   timeline = find_timeline(want_name)

@@ -598,7 +598,20 @@ def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: s
         created = True
         if new_timeline_fps:
             _call(tl, "SetSetting", "useCustomSettings", "1")
-            fps_applied = bool(_call(tl, "SetSetting", "timelineFrameRate", str(new_timeline_fps)))
+            set_ok = bool(_call(tl, "SetSetting", "timelineFrameRate", str(new_timeline_fps)))
+            got = _num(_try(tl.GetSetting, "timelineFrameRate"))
+            # A true set with an empty readback is a host that does not echo the
+            # rate (the test fake). A false set, or a number that is not the one
+            # asked for, means Resolve kept another rate: append nothing.
+            if not set_ok or (got is not None and abs(got - float(new_timeline_fps)) > 0.01):
+                kept = got if got is not None else (_num(project.GetSetting("timelineFrameRate")) or 24.0)
+                return {"ok": False, "appended": 0, "failed": 0, "clips": [],
+                        "error": f"Resolve kept timeline '{tl.GetName()}' at {kept:g} fps; "
+                                 f"it refused the requested {float(new_timeline_fps):g}. "
+                                 "Nothing was appended.",
+                        "timeline": {"name": tl.GetName(), "created": True, "fps": kept,
+                                     "fps_applied": False, "requested_fps": new_timeline_fps}}
+            fps_applied = True
     elif timeline:
         tl = find_timeline(timeline)
         if tl is None:

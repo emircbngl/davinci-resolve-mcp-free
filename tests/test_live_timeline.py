@@ -138,6 +138,27 @@ def test_append_to_a_new_timeline_on_v2_at_a_record_position(live_bridge, files,
     current = bridge.exec_lua("return mock.project:GetCurrentTimeline():GetName()").result
     assert current == "Cut 2"  # made current even though the mock's CreateEmptyTimeline does not
 
+    # Resolve 21.2.0 Free refuses a fractional timelineFrameRate and leaves the project
+    # rate. Reporting success and appending anyway puts the clip on the wrong rate.
+    bridge.exec_lua("mock.reject_fractional_frame_rate = true")
+    refused = mcp_server.append_clips(
+        [clip(source=files["a.mov"], duration_seconds=1, media="video")],
+        new_timeline="NTSC", new_timeline_fps=23.976)
+    assert refused["ok"] is False, refused
+    assert refused["appended"] == 0 and "Nothing was appended" in refused["error"]
+    assert "23.976" in refused["error"] and "24" in refused["error"]
+    assert refused["timeline"]["created"] is True and refused["timeline"]["fps_applied"] is False
+    assert refused["timeline"]["requested_fps"] == pytest.approx(23.976)
+    assert refused["timeline"]["fps"] == 24
+    left = bridge.exec_lua(
+        "local t for i = 1, mock.project:GetTimelineCount() do "
+        "local x = mock.project:GetTimelineByIndex(i) "
+        "if x:GetName() == 'NTSC' then t = x end end "
+        "return {endf = t:GetEndFrame(), start = t:GetStartFrame(), "
+        "current = mock.project:GetCurrentTimeline():GetName()}").result
+    assert left["endf"] == left["start"] and left["current"] == "Cut 2"
+    bridge.exec_lua("mock.reject_fractional_frame_rate = false")
+
     clash = mcp_server.append_clips(new_timeline="Cut 2")
     assert clash["ok"] is False and "already exists" in clash["error"]
     empty = mcp_server.append_clips(new_timeline="Empty")
@@ -386,6 +407,51 @@ def _shape(value):
 
 
 @needs_luajit
+def test_studio_append_trusts_a_true_set_when_the_rate_is_not_echoed(monkeypatch):
+    """The Python fake's GetSetting stays "". A true SetSetting is still success."""
+    project = _Project()
+    monkeypatch.setattr(actions, "_current_project", lambda: project)
+    out = actions.append_clips([], new_timeline="Cut 2", new_timeline_fps=25)
+    assert out["ok"] is True, out
+    assert out["timeline"]["fps_applied"] is True and out["appended"] == 0
+
+
+def test_studio_append_refuses_a_rate_resolve_does_not_keep(monkeypatch):
+    project = _Project()
+
+    class _Rated(_Timeline):
+        def __init__(self, name):
+            super().__init__(name)
+            self.settings: dict[str, str] = {}
+
+        def GetSetting(self, key):
+            return self.settings.get(key, "")
+
+        def SetSetting(self, key, value):
+            if key == "timelineFrameRate" and "." in str(value):
+                return False
+            self.settings[key] = str(value)
+            return True
+
+    def create(name):
+        tl = _Rated(name)
+        project.timelines.append(tl)
+        return tl
+
+    project.pool.CreateEmptyTimeline = create  # type: ignore[method-assign]
+    monkeypatch.setattr(actions, "_current_project", lambda: project)
+    refused = actions.append_clips([], new_timeline="NTSC", new_timeline_fps=23.976)
+    assert refused["ok"] is False and refused["appended"] == 0
+    assert "23.976" in refused["error"] and "24" in refused["error"]
+    assert "Nothing was appended" in refused["error"]
+    assert project.timelines[-1].GetName() == "NTSC"
+    assert project.timelines[-1].GetItemListInTrack("video", 1) == []
+    assert project.current.GetName() == "Main"
+    kept = actions.append_clips([], new_timeline="PAL", new_timeline_fps=25)
+    assert kept["ok"] is True and kept["timeline"]["fps"] == 25
+    assert kept["timeline"]["fps_applied"] is True
+
+
 def test_studio_twins_answer_in_the_same_shape(live_bridge, files, no_studio, monkeypatch):
     clip = {"path": files["a.mov"], "in_seconds": 1, "duration_seconds": 2, "track": 2}
     rows = lua.normalize_clips([clip])
