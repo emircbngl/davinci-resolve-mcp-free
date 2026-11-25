@@ -1,7 +1,7 @@
 """resolve-pilot MCP server.
 
-Exposes the editing toolkit over Model Context Protocol so Claude Desktop /
-Claude Code can drive a video editing session end-to-end without an API key.
+Exposes the editing toolkit over Model Context Protocol so an MCP agent can
+drive a video editing session end-to-end without an API key.
 
 Tool groups:
 - session:  resolve_pilot_status, get_workflow_guide, setup_bridge
@@ -21,7 +21,7 @@ resolve://guide/{name} (read-only context that costs the agent no tool call).
 
 Run as:
     python -m resolve_pilot.mcp_server
-or via Claude Desktop config (see README).
+or via the client's MCP config (see README).
 """
 # No `from __future__ import annotations`: the MCP SDK builds tool schemas
 # from these signatures, so keep the annotations as real objects.
@@ -2950,9 +2950,9 @@ _PLATFORM_NOTES = {
     "windows_linux": "No UI automation; the bridge covers live control on every OS.",
     "macos_permissions": "Accessibility (send_keystroke, menu_pick, open_ai_feature, page "
                          "shortcuts) and Screen Recording (screenshot_resolve). macOS checks them "
-                         "against the app responsible for this server: under Claude Desktop that is "
-                         "the Python interpreter (Python.app), not Claude. The tools' errors name "
-                         "the app to allow.",
+                         "against the app responsible for this server: the Python interpreter "
+                         "(Python.app) that launched it, not the client app. The tools' errors "
+                         "name the app to allow.",
 }
 
 

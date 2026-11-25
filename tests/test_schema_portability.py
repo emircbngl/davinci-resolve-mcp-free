@@ -148,7 +148,6 @@ def test_core_toolset_lists_the_talking_footage_loop(monkeypatch):
     assert _names() == list(_CORE)
     assert mcp_server.CORE_TOOLS == _CORE
     assert set(mcp_server.capabilities()["tools"]) == set(_CORE)
-    assert "RESOLVE_PILOT_TOOLSET" in mcp_server.INSTRUCTIONS
 
 
 def test_full_toolset_is_the_default_and_matches_capabilities(monkeypatch):
@@ -176,3 +175,9 @@ def test_unlisted_tools_stay_callable(monkeypatch):
     assert "probe_media" not in _names()
     assert mcp_server.mcp._tool_manager.get_tool("probe_media") is not None
     assert callable(mcp_server.probe_media)
+
+
+def test_server_instructions_do_not_name_a_client():
+    assert "claude" not in mcp_server.INSTRUCTIONS.lower()
+    assert "claude" not in json.dumps(mcp_server._PLATFORM_NOTES).lower()
+    assert "RESOLVE_PILOT_TOOLSET" in mcp_server.INSTRUCTIONS
