@@ -213,9 +213,12 @@ def test_optional_parameters_are_advertised_as_their_plain_type():
     assert srt["properties"]["transcript_ids"]["type"] == "array"
     assert "plan_id" not in srt.get("required", [])
     assert srt["properties"]["max_lines"]["default"] == 2          # real defaults stay
-    # Inside nested models null can carry meaning ("audio_bed": null removes the bed).
-    bed = listed["edit_plan"]["$defs"]["SetOp"]["properties"]["audio_bed"]
-    assert {"type": "null"} in bed["anyOf"]
+    # audio_bed=null still removes the bed. The advertised field is a plain object;
+    # pydantic, not the advertised schema, decides that null is valid.
+    bed = listed["edit_plan"]["properties"]["operations"]["items"]["properties"]["audio_bed"]
+    assert bed["type"] == "object" and "anyOf" not in bed
+    from resolve_pilot.editorial.ops import SetOp
+    assert SetOp.model_validate({"op": "set", "audio_bed": None}).audio_bed is None
     # The function itself still takes None for an omitted parameter.
     assert mcp_server.get_workflow_guide(name=None)["guides"]
 

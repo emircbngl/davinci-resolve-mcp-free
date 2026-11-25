@@ -67,6 +67,7 @@ from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
 from resolve_pilot.exporters import srt as srt_export
 from resolve_pilot.lua_snippets import library as lua_lib
+from resolve_pilot.schema_portable import portable_schema
 from resolve_pilot.transcribe import store as transcripts
 from resolve_pilot.transcribe import Segment, available_engines
 from resolve_pilot.workflows import get_workflow, list_workflows
@@ -193,46 +194,57 @@ def _explain(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
-def _compact_schema(node: Any, parent: str | None = None) -> Any:
-    """Drop pydantic's generated "title" entries ("in_seconds" -> "In Seconds").
+def _inspector_properties_schema(description: str) -> dict[str, Any]:
+    """The closed set of TimelineItem properties, as explicit fields.
 
-    They repeat the field names, and the tool list is loaded into every session:
-    about a tenth of its tokens. Properties that are *named* title are kept.
+    ``dict[str, Any]`` would advertise ``additionalProperties``, which strict
+    clients reject. Names are lowercase; the server still accepts the integer
+    enum values and any casing.
     """
-    if isinstance(node, dict):
-        return {k: _compact_schema(v, k) for k, v in node.items()
-                if not (k == "title" and isinstance(v, str) and parent != "properties")}
-    if isinstance(node, list):
-        return [_compact_schema(v) for v in node]
-    return node
-
-
-def _plain_optionals(schema: dict[str, Any]) -> dict[str, Any]:
-    """Advertise an optional parameter as its type, not as `anyOf [type, null]` + `default
-    null`: a sixth of the schema text, and some clients lose the type behind the anyOf.
-    Leaving the parameter out is how it is omitted; pydantic still accepts null. Only the
-    tool's own parameters: inside nested models null can mean something (audio_bed: null).
-    """
-    props = {}
-    for name, prop in (schema.get("properties") or {}).items():
-        kinds = prop.get("anyOf") if isinstance(prop, dict) else None
-        if (kinds and len(kinds) == 2 and {"type": "null"} in kinds
-                and prop.get("default", 0) is None):
-            (kind,) = [k for k in kinds if k != {"type": "null"}]
-            prop = {**kind, **{k: v for k, v in prop.items() if k not in ("anyOf", "default")}}
-        props[name] = prop
-    return {**schema, "properties": props} if props else schema
+    properties: dict[str, Any] = {}
+    for key, spec in lua_lib.CLIP_PROPERTIES.items():
+        kind = spec[0]
+        if kind == "bool":
+            properties[key] = {"type": "boolean"}
+        elif kind == "number":
+            entry: dict[str, Any] = {"type": "number"}
+            if spec[1] is not None:
+                entry["minimum"] = spec[1]
+            if spec[2] is not None:
+                entry["maximum"] = spec[2]
+            properties[key] = entry
+        else:
+            properties[key] = {"type": "string", "enum": [name.lower() for name in spec[2]]}
+    out: dict[str, Any] = {"type": "object", "properties": properties}
+    if description:
+        out["description"] = description
+    return out
 
 
 def _compact_registered(name: str) -> None:
-    # Both SDKs keep registered tools on a private _tool_manager; if that ever moves,
-    # the tool keeps its full schema, which is fine.
+    """Publish a portable schema. Validation still uses the pydantic model.
+
+    Both SDKs keep registered tools on a private ``_tool_manager``. A missing
+    manager leaves the tool on its original schema; a bug in the rewrite raises
+    so a broken schema cannot ship quietly.
+    """
     try:
         registered = mcp._tool_manager.get_tool(name)
-        registered.parameters = _plain_optionals(_compact_schema(registered.parameters))
-        registered.description = inspect.cleandoc(registered.description or "")
     except Exception:
-        pass
+        return
+    if registered is None:
+        return
+    raw = registered.parameters
+    description = ""
+    if name == "set_clip_properties" and isinstance(raw, dict):
+        prop = (raw.get("properties") or {}).get("properties")
+        if isinstance(prop, dict):
+            description = prop.get("description") or ""
+    schema = portable_schema(raw)
+    if name == "set_clip_properties" and "properties" in schema.get("properties", {}):
+        schema["properties"]["properties"] = _inspector_properties_schema(description)
+    registered.parameters = schema
+    registered.description = inspect.cleandoc(registered.description or "")
 
 
 # Every tool registered through @tool, in order: name -> (function, annotations).
