@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "args": [],
+      "env": {},
+      "timeoutSeconds": 300
+    }
+  }
+}
