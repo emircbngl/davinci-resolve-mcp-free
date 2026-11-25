@@ -140,6 +140,9 @@ add_title overlays Text+ on a track above V1; never insert titles any other way,
 own title insert splits and ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
 
+Tool list: RESOLVE_PILOT_TOOLSET=core lists the talking-footage loop (about 15 tools). \
+The default full lists every tool.
+
 Conventions: times are seconds unless a parameter says frames. Marker positions can be given \
 in seconds; Resolve converts them with the timeline's real frame rate. Paths must be absolute \
 paths on the machine running this server (~ is expanded).
@@ -250,6 +253,73 @@ def _compact_registered(name: str) -> None:
 # Every tool registered through @tool, in order: name -> (function, annotations).
 # resolve://capabilities is built from this, so it cannot drift from the server.
 _TOOLS: dict[str, tuple[Any, ToolAnnotations]] = {}
+
+# The talking-footage loop (one-prompt edit, rough cut, subtitles). Music-video
+# and scene tools, and the secondary live tools, stay on the full list.
+CORE_TOOLS: tuple[str, ...] = (
+    "resolve_pilot_status",
+    "get_workflow_guide",
+    "scan_folder",
+    "transcribe_audio",
+    "scan_speech",
+    "grab_frames",
+    "plan_from_transcript",
+    "edit_plan",
+    "render_preview",
+    "export_fcpxml",
+    "export_srt",
+    "import_timeline",
+    "add_subtitles",
+    "setup_bridge",
+    "get_resolve_state",
+)
+
+
+def toolset_name() -> str:
+    """``RESOLVE_PILOT_TOOLSET`` at call time: ``full`` (default) or ``core``."""
+    raw = os.environ.get("RESOLVE_PILOT_TOOLSET", "full").strip().lower()
+    if raw in ("", "full"):
+        return "full"
+    if raw == "core":
+        return "core"
+    raise ValueError(
+        f"RESOLVE_PILOT_TOOLSET={raw!r} is not valid. Use 'full' (default, every tool) "
+        "or 'core' (the talking-footage loop)."
+    )
+
+
+def _visible_tool_names() -> set[str] | None:
+    if toolset_name() == "full":
+        return None
+    return set(CORE_TOOLS)
+
+
+def _install_toolset_filter() -> None:
+    """Hide non-core tools from list_tools. Calls still resolve by name.
+
+    The protocol handler and ``mcp.list_tools`` both go through the manager,
+    on mcp 1.x and 2.x. Read the env when the list is requested so a test can
+    switch it without re-importing the server.
+    """
+    manager = mcp._tool_manager
+    original = manager.list_tools
+
+    def list_tools(*args, **kwargs):
+        def pick(listed):
+            allowed = _visible_tool_names()
+            if allowed is None:
+                return listed
+            by_name = {item.name: item for item in listed}
+            return [by_name[name] for name in CORE_TOOLS if name in by_name]
+
+        tools = original(*args, **kwargs)
+        if inspect.isawaitable(tools):
+            async def filtered():
+                return pick(await tools)
+            return filtered()
+        return pick(tools)
+
+    manager.list_tools = list_tools
 
 
 def tool(annotations: ToolAnnotations, title: str | None = None):
@@ -2890,7 +2960,10 @@ def capabilities() -> dict[str, Any]:
     """Which tool works on which channel, plus edition and OS notes (resolve://capabilities)."""
 
     tools: dict[str, Any] = {}
+    visible = _visible_tool_names()
     for name, (fn, ann) in _TOOLS.items():
+        if visible is not None and name not in visible:
+            continue
         hints = ann.model_dump(by_alias=True)
         if name in _TOOL_CHANNELS:
             channels = _TOOL_CHANNELS[name]
@@ -3003,6 +3076,7 @@ def _register_resources() -> None:
                  mime_type="text/markdown")(guide)
 
 
+_install_toolset_filter()
 _register_resources()
 
 

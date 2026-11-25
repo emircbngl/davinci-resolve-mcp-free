@@ -116,3 +116,63 @@ def test_nullable_unions_collapse_to_the_plain_type():
     assert preset["type"] == "string" and preset["default"] == "H.264 Master"
     slope = _listed()["grade_clips"]["properties"]["slope"]
     assert slope["type"] == "array" and slope["items"]["type"] == "number"
+
+
+# Talking-footage loop, in the order the guides use them. Kept in the test as a
+# literal so a quiet edit to CORE_TOOLS cannot shrink the set unnoticed.
+_CORE = (
+    "resolve_pilot_status",
+    "get_workflow_guide",
+    "scan_folder",
+    "transcribe_audio",
+    "scan_speech",
+    "grab_frames",
+    "plan_from_transcript",
+    "edit_plan",
+    "render_preview",
+    "export_fcpxml",
+    "export_srt",
+    "import_timeline",
+    "add_subtitles",
+    "setup_bridge",
+    "get_resolve_state",
+)
+
+
+def _names() -> list[str]:
+    return [t.name for t in asyncio.run(mcp_server.mcp.list_tools())]
+
+
+def test_core_toolset_lists_the_talking_footage_loop(monkeypatch):
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "Core")
+    assert _names() == list(_CORE)
+    assert mcp_server.CORE_TOOLS == _CORE
+    assert set(mcp_server.capabilities()["tools"]) == set(_CORE)
+    assert "RESOLVE_PILOT_TOOLSET" in mcp_server.INSTRUCTIONS
+
+
+def test_full_toolset_is_the_default_and_matches_capabilities(monkeypatch):
+    monkeypatch.delenv("RESOLVE_PILOT_TOOLSET", raising=False)
+    full = _names()
+    assert len(full) > len(_CORE)
+    assert set(mcp_server.capabilities()["tools"]) == set(full)
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "full")
+    assert _names() == full
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "")
+    assert _names() == full
+
+
+def test_unknown_toolset_names_the_variable(monkeypatch):
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "tiny")
+    with pytest.raises(ValueError, match="RESOLVE_PILOT_TOOLSET"):
+        _names()
+    with pytest.raises(ValueError, match="core"):
+        mcp_server.capabilities()
+
+
+def test_unlisted_tools_stay_callable(monkeypatch):
+    """core only changes the advertised list. A call by name still finds the tool."""
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "core")
+    assert "probe_media" not in _names()
+    assert mcp_server.mcp._tool_manager.get_tool("probe_media") is not None
+    assert callable(mcp_server.probe_media)
