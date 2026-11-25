@@ -1766,7 +1766,8 @@ def append_clips(
         "Create an empty timeline with this name first (refused if the name exists), make it "
         "current and append there. clips may be empty."))] = None,
     new_timeline_fps: Annotated[float | None, Field(gt=0, le=120, description=(
-        "Frame rate for the new timeline; default: the project's. Read back in timeline.fps."))] = None,
+        "Frame rate for the new timeline; default: the project's. Read back in timeline.fps. "
+        "If Resolve does not keep that rate, the call fails and nothing is appended."))] = None,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Build or extend a timeline live: append source ranges to the current, a named or a new
