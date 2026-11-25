@@ -1,0 +1,193 @@
+"""Which tools have been run against a real DaVinci Resolve, where, and how.
+
+The test suite runs the bridge against a mock Resolve, so a green suite says
+nothing about how Resolve itself behaves. This ledger records what the
+maintainers ran live (from their test notes; the changelog has the highlights):
+the Resolve version and edition, the OS, the channel that reached Resolve, and
+what the run covered. ``resolve://capabilities`` and the matrix in README.md are
+built from it. Add a tool to ``LIVE`` only after running it in Resolve, and put
+every other tool that needs Resolve in ``NOT_YET`` (a test enforces this, so a
+new tool cannot slip into the matrix as silently "unknown").
+
+Regenerate the README matrix with ``python -m resolve_pilot.verified README.md``.
+"""
+from __future__ import annotations
+
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class LiveCheck:
+    resolve: str   # version and edition, e.g. "20.3 Free"
+    os: str
+    channel: str   # what reached Resolve: "bridge", "macos_ui", or "file import"
+    scope: str = ""  # what the run covered, or what it left out
+
+
+def _r20(channel: str, scope: str = "") -> LiveCheck:
+    return LiveCheck(resolve="20.3 Free", os="macOS", channel=channel, scope=scope)
+
+
+LIVE: dict[str, LiveCheck] = {
+    "resolve_pilot_status": _r20("bridge", "channel switches from manual to bridge"),
+    "setup_bridge": _r20("bridge", "install into Workspace › Scripts, status; start with the bridge "
+                                   "already running and from a closed Resolve (the menu click: tests only)"),
+    "run_lua": _r20("bridge", "results and errors; `return _G` does not hang. print capture and "
+                              "request globals were reworked since, not re-run yet"),
+    "get_resolve_state": _r20("bridge"),
+    "import_timeline": _r20("bridge", "FCPXML from export_fcpxml; paths with spaces, # and non-ASCII; "
+                                      "with plan_id a 198-clip cut passes, a wrong frame rate is named"),
+    "add_markers": _r20("bridge", "seconds and frames on a 24 fps timeline; a second marker on "
+                                  "the same frame is skipped. 23.976 / 29.97 DF not yet"),
+    "add_quality_markers": _r20("bridge", "re-runs replace only their own markers"),
+    "set_clip_color": _r20("bridge", "that run found transitions being colored too; fixed since, "
+                                      "not re-run yet"),
+    "apply_lut": _r20("bridge", "a LUT from outside Resolve's LUT folder, copied in; the built-in "
+                            "hlg-to-rec709 on 198 phone HDR clips (37-41 dB against Apple's "
+                            "own conversion), an SDR timeline left alone"),
+    "grade_clips": _r20("bridge", "CDL grade, copy, reset; change measured on exported frames"),
+    "queue_render": _r20("bridge", "known preset queued, an unknown one lists the presets; "
+                                   "format / codec / size / range: a 3 s 1080×1920 H.264 MP4"),
+    "make_format_version": _r20("bridge", "9:16 copy of a 16:9 edit, rendered filled edge to edge"),
+    "manage_timelines": _r20("bridge"),
+    "manage_projects": _r20("bridge", "list; create a scratch project (listed once saved); open the "
+                                      "test project again with its current timeline; wrong names"),
+    "edit_markers": _r20("bridge"),
+    "render_status": _r20("bridge"),
+    "open_page": _r20("bridge", "all seven pages"),
+    "timeline_frames": _r20("bridge", "playhead and page put back"),
+    "add_subtitles": _r20("bridge", "timelines starting at 0 and at 01:00:00:00; a plan's 176 "
+                                    "captions, each within a frame of the file"),
+    "add_title": _r20("bridge", "overlay above V1, the edit left alone"),
+    "checkpoint": _r20("bridge", "save, list, restore, .drp backup"),
+    "import_media": _r20("bridge", "bins, files already in the bin reused"),
+    "append_clips": _r20("bridge", "new timeline, exact source ranges, 23.976 into 24, audio on "
+                                   "A2 at a record time"),
+    "remove_clips": _r20("bridge", "ripple delete"),
+    "set_clip_properties": _r20("bridge", "zoom, pan, opacity, flip, scaling, clip enable; read "
+                                          "back and checked with timeline_frames"),
+    "set_tracks": _r20("bridge", "rename, lock, add"),
+    "export_timeline": _r20("bridge", "FCPXML, EDL, OTIO, DRT, AAF, CSV"),
+    "screenshot_resolve": _r20("macos_ui"),
+    "menu_pick": _r20("macos_ui", "Workspace › Scripts › ResolvePilotBridge"),
+    "export_fcpxml": _r20("file import", "imported with import_timeline: clips, dissolves, the "
+                                         "music bed on its own audio track; a 198-clip cut of 10 "
+                                         "phone clips frame for frame, turned sources arriving "
+                                         "turned and zoomed to fit"),
+    "export_srt": _r20("file import", "non-ASCII captions"),
+}
+
+# The same tools on Resolve 21.2.0 Free (macOS), where the bridge cannot run: through the
+# console channel (the server types into Workspace > Console and reads the answer).
+LIVE_CONSOLE: dict[str, str] = {
+    "resolve_pilot_status": "channel is console",
+    "setup_bridge": "start with Resolve open: the Console answers, no bridge",
+    "run_lua": "values, print output, Lua errors; a 370 KB answer in seven parts",
+    "get_resolve_state": "198 clips with their sources; markers",
+    "import_timeline": "the 198-clip cut with plan_id: every clip on the plan's frames",
+    "manage_projects": "list; create an empty project; open the first one again; a wrong name",
+    "manage_timelines": "list, open",
+    "import_media": "two files into a new bin",
+    "append_clips": "a new timeline from three source ranges",
+    "remove_clips": "ripple delete of one clip",
+    "set_clip_color": "three clips",
+    "set_clip_properties": "zoom and opacity, read back and seen in a frame",
+    "set_tracks": "rename, add a video track",
+    "add_title": "Turkish letters, seen in a frame",
+    "grade_clips": "saturation 0, measured on exported frames and seen",
+    "edit_markers": "list, update, delete",
+    "add_quality_markers": "markers from a file's silent stretch",
+    "export_timeline": "FCPXML, EDL",
+    "make_format_version": "9:16 copy",
+    "queue_render": "a 2 s H.264 MP4, rendered and probed",
+    "open_page": "color, edit, deliver, media",
+    "apply_lut": "the built-in hlg-to-rec709 on 198 clips, looked at with timeline_frames",
+    "add_markers": "seconds; a note with Turkish letters read back",
+    "add_subtitles": "a plan's 176 captions, then replaced",
+    "timeline_frames": "three positions from four pages; from Deliver the stills are taken on Edit",
+    "checkpoint": "save, list, restore, .drp backup",
+    "render_status": "an empty queue; a job until it is complete",
+}
+
+# Tools that need Resolve but have not been run in it yet, with what to check.
+NOT_YET: dict[str, str] = {
+    "send_keystroke": "keystrokes reach Resolve only when it is frontmost",
+    "open_ai_feature": "Studio-only features in Free answer ok: false and leave no dialog open",
+}
+
+UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "
+            "studio channel) or on Windows or Linux (some API behaviour in resolve://traps was "
+            "measured with Python on 21.0.4). On Resolve 21.2.0 Free (macOS) the maintainers "
+            "measured that the bridge cannot start (the Scripts menu starts nothing; the "
+            "Console's Lua has no file access); the tools marked \"Console window\" were run "
+            "there through the console channel, the others not yet. Users report the bridge "
+            "starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and "
+            "Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand.")
+
+
+def entry(name: str) -> dict[str, Any] | None:
+    """The live check for a tool as plain data, or None."""
+    check = LIVE.get(name)
+    if not check:
+        return None
+    out = asdict(check)
+    if name in LIVE_CONSOLE:
+        out["also"] = [asdict(LiveCheck("21.2.0 Free", "macOS", "console", LIVE_CONSOLE[name]))]
+    return out
+
+
+_CHANNEL_LABEL = {"studio": "Studio API", "bridge": "bridge", "console": "Console window",
+                  "manual": "paste Lua", "macos_ui": "macOS UI"}
+
+# For tools that reach Resolve some other way than a channel.
+_VIA = {"resolve_pilot_status": "bridge heartbeat, Resolve's process",
+        "setup_bridge": "Resolve's Scripts folder",
+        "export_fcpxml": "a file you import", "export_srt": "a file you import"}
+
+START, END = "<!-- verified-matrix:start -->", "<!-- verified-matrix:end -->"
+
+
+def markdown_table(tools: dict[str, dict[str, Any]]) -> str:
+    """The README matrix, from resolve://capabilities' per-tool entries."""
+    rows = ["| Tool | Reaches Resolve through | Run in real Resolve | Covered |",
+            "|---|---|---|---|"]
+    for name, info in tools.items():
+        if not info.get("needs_resolve") and name not in LIVE:
+            continue
+        via = " · ".join(_CHANNEL_LABEL.get(c, c) for c in info.get("channels", [])) or _VIA.get(name, "")
+        check = LIVE.get(name)
+        if check:
+            ran = f"✅ {check.resolve}, {check.os} ({_CHANNEL_LABEL.get(check.channel, check.channel)})"
+            covered = check.scope
+            if name in LIVE_CONSOLE:
+                ran += "<br>✅ 21.2.0 Free, macOS (Console window)"
+                covered += f"<br>21.2.0: {LIVE_CONSOLE[name]}"
+        else:
+            ran, covered = "not yet", NOT_YET.get(name, "")
+        rows.append(f"| `{name}` | {via} | {ran} | {covered} |")
+    return "\n".join(rows)
+
+
+def readme_block(tools: dict[str, dict[str, Any]]) -> str:
+    return f"{START}\n{markdown_table(tools)}\n\n{UNTESTED}\n{END}"
+
+
+def update_readme(path: Path, tools: dict[str, dict[str, Any]]) -> bool:
+    """Rewrite the matrix between the markers; returns whether the file changed."""
+    text = path.read_text(encoding="utf-8")
+    start, end = text.index(START), text.index(END) + len(END)
+    new = text[:start] + readme_block(tools) + text[end:]
+    if new != text:
+        path.write_text(new, encoding="utf-8")
+    return new != text
+
+
+if __name__ == "__main__":
+    from resolve_pilot import mcp_server
+
+    target = Path(sys.argv[1] if len(sys.argv) > 1 else "README.md")
+    changed = update_readme(target, mcp_server.capabilities()["tools"])
+    print(f"{target}: {'updated' if changed else 'already up to date'}")

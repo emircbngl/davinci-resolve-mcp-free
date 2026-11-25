@@ -1,0 +1,82 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "davinci-resolve-mcp-free"
+version = "0.3.2"
+description = "Claude MCP server that runs inside DaVinci Resolve Free — the no-cost edition that doesn't have the Studio Python scripting API. Live Lua bridge + FCPXML export + Lua console snippets + macOS UI automation."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "resolve-pilot" }]
+keywords = ["mcp", "davinci-resolve", "video-editing", "claude", "fcpxml"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Multimedia :: Video :: Non-Linear Editor",
+]
+dependencies = [
+    # 1.x (FastMCP) and 2.x (MCPServer) are both supported, see mcp_server.py.
+    "mcp>=1.27.0,<3",
+    "pydantic>=2.6",
+    "anyio>=4.4",
+    "httpx>=0.27",
+    "ffmpeg-python>=0.2.0",
+    "opentimelineio>=0.17",
+]
+
+[project.optional-dependencies]
+# Apple Silicon: fastest local Whisper.
+transcribe = [
+    "mlx-whisper>=0.4.0",
+    "numpy>=1.26",
+]
+# Windows / Linux / Intel Macs (CPU or CUDA).
+transcribe-cpu = [
+    "faster-whisper>=1.1",
+]
+ui = [
+    "pyobjc-framework-Cocoa>=10.3 ; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=10.3 ; sys_platform == 'darwin'",
+    "pyobjc-framework-ApplicationServices>=10.3 ; sys_platform == 'darwin'",
+]
+dev = [
+    "pytest>=8",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+resolve-pilot = "resolve_pilot.mcp_server:main"
+# The package's own name, so that `uvx davinci-resolve-mcp-free` starts the server.
+davinci-resolve-mcp-free = "resolve_pilot.mcp_server:main"
+
+[project.urls]
+Repository = "https://github.com/emircbngl/davinci-resolve-mcp-free"
+Changelog = "https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/CHANGELOG.md"
+Issues = "https://github.com/emircbngl/davinci-resolve-mcp-free/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["resolve_pilot"]
+
+[tool.hatch.build.targets.sdist]
+# The package, its tests and what they read; not the working notes of the repository.
+include = ["/resolve_pilot", "/tests", "/assets", "/examples", "/README.md", "/CHANGELOG.md",
+           "/LICENSE", "/server.json"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Correctness rules only; newer ruff releases widened the defaults.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"resolve_pilot/ui_automation/ai_features.py" = ["F401"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
