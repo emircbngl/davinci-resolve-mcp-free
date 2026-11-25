@@ -36,15 +36,15 @@ LIVE: dict[str, LiveCheck] = {
     "setup_bridge": _r20("bridge", "install into Workspace › Scripts, status; start with the bridge "
                                    "already running and from a closed Resolve (the menu click: tests only)"),
     "run_lua": _r20("bridge", "results and errors; `return _G` does not hang. print capture and "
-                              "request globals were reworked since, not re-run yet"),
+                              "request globals were re-checked on 21.2.0 console, not on 20.3"),
     "get_resolve_state": _r20("bridge"),
     "import_timeline": _r20("bridge", "FCPXML from export_fcpxml; paths with spaces, # and non-ASCII; "
                                       "with plan_id a 198-clip cut passes, a wrong frame rate is named"),
     "add_markers": _r20("bridge", "seconds and frames on a 24 fps timeline; a second marker on "
-                                  "the same frame is skipped. 23.976 / 29.97 DF not yet"),
+                                  "the same frame is skipped. 23.976 / 29.97 DF not re-run on 20.3"),
     "add_quality_markers": _r20("bridge", "re-runs replace only their own markers"),
-    "set_clip_color": _r20("bridge", "that run found transitions being colored too; fixed since, "
-                                      "not re-run yet"),
+    "set_clip_color": _r20("bridge", "that run found transitions being colored too; re-checked "
+                                      "on 21.2.0 console, not on 20.3"),
     "apply_lut": _r20("bridge", "a LUT from outside Resolve's LUT folder, copied in; the built-in "
                             "hlg-to-rec709 on 198 phone HDR clips (37-41 dB against Apple's "
                             "own conversion), an SDR timeline left alone"),
@@ -85,15 +85,17 @@ LIVE: dict[str, LiveCheck] = {
 LIVE_CONSOLE: dict[str, str] = {
     "resolve_pilot_status": "channel is console",
     "setup_bridge": "start with Resolve open: the Console answers, no bridge",
-    "run_lua": "values, print output, Lua errors; a 370 KB answer in seven parts",
+    "run_lua": "values, print output, Lua errors; a 370 KB answer in seven parts; two print "
+               "lines captured and a request global still there on the next call",
     "get_resolve_state": "198 clips with their sources; markers",
     "import_timeline": "the 198-clip cut with plan_id: every clip on the plan's frames",
     "manage_projects": "list; create an empty project; open the first one again; a wrong name",
     "manage_timelines": "list, open",
     "import_media": "two files into a new bin",
-    "append_clips": "a new timeline from three source ranges",
+    "append_clips": "a new timeline from three source ranges; a requested 23.976 or 29.97 is "
+                    "refused and nothing is appended (whole-number 25 still applies)",
     "remove_clips": "ripple delete of one clip",
-    "set_clip_color": "three clips",
+    "set_clip_color": "two clips colored; the cross dissolve between them left uncolored",
     "set_clip_properties": "zoom and opacity, read back and seen in a frame",
     "set_tracks": "rename, add a video track",
     "add_title": "Turkish letters, seen in a frame",
@@ -105,7 +107,8 @@ LIVE_CONSOLE: dict[str, str] = {
     "queue_render": "a 2 s H.264 MP4, rendered and probed",
     "open_page": "color, edit, deliver, media",
     "apply_lut": "the built-in hlg-to-rec709 on 198 clips, looked at with timeline_frames",
-    "add_markers": "seconds; a note with Turkish letters read back",
+    "add_markers": "seconds and a Turkish note on a 23.976 timeline from FCPXML (frame 1439 "
+                   "is 00:00:59:23) and a 29.97 DF timeline (frame 1798 is 00:00:59;28)",
     "add_subtitles": "a plan's 176 captions, then replaced",
     "timeline_frames": "three positions from four pages; from Deliver the stills are taken on Edit",
     "checkpoint": "save, list, restore, .drp backup",
@@ -114,8 +117,10 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
-    "send_keystroke": "keystrokes reach Resolve only when it is frontmost",
-    "open_ai_feature": "Studio-only features in Free answer ok: false and leave no dialog open",
+    "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
+                      "so no key was sent",
+    "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
+                       "(Studio-only); scene cut detection was not opened (-1743)",
 }
 
 UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "
@@ -125,7 +130,13 @@ UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Py
             "Console's Lua has no file access); the tools marked \"Console window\" were run "
             "there through the console channel, the others not yet. Users report the bridge "
             "starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and "
-            "Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand.")
+            "Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand. A Console probe on "
+            "21.2.0 Free printed, tab-separated, `nil	nil	table	nil	nil	userdata	nil	"
+            "function	function	table	function	function` for type(io), type(ffi), type(bmd), "
+            "type(bmd.readfile), type(bmd.writefile), type(fusion), type(require), type(load), "
+            "type(loadstring), type(os), type(os.getenv) and type(bmd.getusing). "
+            "fusion:LoadComp can read a .comp and nothing there can write a file, so the bridge "
+            "still has no file transport on 21.1.2+ Free.")
 
 
 def entry(name: str) -> dict[str, Any] | None:
