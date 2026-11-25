@@ -2,19 +2,19 @@
 
 <!-- mcp-name: io.github.emircbngl/davinci-resolve-mcp-free -->
 
-**Claude-driven video editing that runs in [DaVinci Resolve Free](https://www.blackmagicdesign.com/products/davinciresolve) — the no-cost edition that Blackmagic ships at $0.** No Studio license required, no API key required.
+**AI-agent video editing over MCP that runs in [DaVinci Resolve Free](https://www.blackmagicdesign.com/products/davinciresolve) — the no-cost edition that Blackmagic ships at $0.** Works with Claude, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, Grok CLI, and any stdio MCP client — no Studio license required, no API key required.
 
-> ℹ️ **What "free" means here:** DaVinci Resolve ships in two editions — **Free** (no cost) and **Studio** (~$295 one-time license). Studio exposes a Python scripting API for automation; Free does not — and since **Resolve 21.1, Python scripting (and Resolve's own MCP server) are Studio-only**, so MCP servers that drive Free through Python stop working there. This project gets Claude-driven editing working in **Resolve Free too**, through a Lua bridge that runs inside Resolve (verified on 20.3 Free; reported working from the Console on 21.1.1 Free). **On 21.1.2+ Free the bridge cannot start**: its Console Lua has no file access any more (measured on 21.2.0 Free). There, on macOS, the server uses Resolve's own Console window instead: it types each tool's Lua at the prompt and reads the printed answer (the `console` channel, measured on 21.2.0 Free; needs Accessibility permission; Resolve stays in the background while tools run, and comes to the front only when its Console cannot be reached otherwise). Plus FCPXML and UI automation:
+> ℹ️ **What "free" means here:** DaVinci Resolve ships in two editions — **Free** (no cost) and **Studio** (~$295 one-time license). Studio exposes a Python scripting API for automation; Free does not — and since **Resolve 21.1, Python scripting (and Resolve's own MCP server) are Studio-only**, so MCP servers that drive Free through Python stop working there. This project gets agent-driven editing working in **Resolve Free too**, through a Lua bridge that runs inside Resolve (verified on 20.3 Free; reported working from the Console on 21.1.1 Free). **On 21.1.2+ Free the bridge cannot start**: its Console Lua has no file access any more (measured on 21.2.0 Free). There, on macOS, the server uses Resolve's own Console window instead: it types each tool's Lua at the prompt and reads the printed answer (the `console` channel, measured on 21.2.0 Free; needs Accessibility permission; Resolve stays in the background while tools run, and comes to the front only when its Console cannot be reached otherwise). Plus FCPXML and UI automation:
 
 | Channel | What it does | Free | Studio |
 |---|---|:---:|:---:|
-| **Live Lua bridge** | Claude reads and changes the open project directly: import media, build and change timelines clip by clip, import timelines, add markers, color clips, apply LUTs, queue renders, run any Lua | ✅ | ✅ |
+| **Live Lua bridge** | Your agent reads and changes the open project directly: import media, build and change timelines clip by clip, import timelines, add markers, color clips, apply LUTs, queue renders, run any Lua | ✅ | ✅ |
 | **FCPXML export** | Build a rough cut outside Resolve, import via `File > Import > Timeline` (or automatically through the bridge) | ✅ | ✅ |
 | **Lua snippets** | Ready-to-paste Console snippets when nothing live is connected | ✅ | ✅ |
 | **UI automation** (macOS) | Page switching, menu items, Magic Mask & other AI tools via the Accessibility API; screenshots of the Resolve window | ✅ | ✅ |
 | **Python scripting API** | Direct DaVinciResolveScript control | ❌ | ✅ |
 
-Every Resolve action picks the best channel by itself — Studio API, then the live bridge, then paste-able Lua — and tells Claude which one it used.
+Every Resolve action picks the best channel by itself — Studio API, then the live bridge, then paste-able Lua — and tells the agent which one it used.
 
 If you only have the free Blackmagic download — this is for you.
 
@@ -35,9 +35,11 @@ Requirements that should already be on the machine:
 - DaVinci Resolve (Free or Studio) — the download from blackmagicdesign.com. The Mac App Store build is sandboxed and cannot talk to the bridge.
 - macOS 12+ for the UI-automation tools; everything else also runs on Windows and Linux.
 
-## Connecting Claude
+## Connecting your agent
 
-**Claude Desktop** — add to `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`):
+Point your MCP client at the absolute path to `.venv/bin/resolve-pilot` inside your checkout (on Windows: `C:\path\to\davinci-resolve-mcp-free\.venv\Scripts\resolve-pilot.exe`). Ready-to-copy templates for every client live in [`examples/`](examples/).
+
+**Claude Desktop** — merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`; see [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
 
 ```json
 {
@@ -49,27 +51,136 @@ Requirements that should already be on the machine:
 }
 ```
 
-**Claude Code**:
+**Claude Code** — register via the CLI (or put [`examples/claude_code_mcp.json`](examples/claude_code_mcp.json) at `.mcp.json` in a project):
 
 ```bash
-claude mcp add resolve-pilot -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+claude mcp add resolve-pilot -s user -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
 ```
 
-Restart the client. The `resolve-pilot` server should appear in the tool list.
+**Codex CLI** — register via `codex mcp add`:
+
+```bash
+codex mcp add resolve-pilot -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+```
+
+or add to `~/.codex/config.toml` (or project `.codex/config.toml`; see [`examples/codex_config.toml`](examples/codex_config.toml)):
+
+```toml
+[mcp_servers.resolve-pilot]
+command = "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+startup_timeout_sec = 30
+tool_timeout_sec = 300
+```
+
+**Gemini CLI** — merge into `~/.gemini/settings.json` (or project `.gemini/settings.json`; see [`examples/gemini_settings.json`](examples/gemini_settings.json)):
+
+```json
+{
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "timeout": 300000
+    }
+  }
+}
+```
+
+**Antigravity** — register via `agy mcp add`:
+
+```bash
+agy mcp add resolve-pilot /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+```
+
+or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agents/mcp_config.json` (workspace; see [`examples/antigravity_mcp_config.json`](examples/antigravity_mcp_config.json)):
+
+```json
+{
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "timeoutSeconds": 300
+    }
+  }
+}
+```
+
+**Cursor** — merge into `~/.cursor/mcp.json` (global) or `<workspace>/.cursor/mcp.json` (project; see [`examples/cursor_mcp.json`](examples/cursor_mcp.json)):
+
+```json
+{
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+    }
+  }
+}
+```
+
+**VS Code (GitHub Copilot agent mode)** — add `.vscode/mcp.json` to your workspace (see [`examples/vscode_mcp.json`](examples/vscode_mcp.json), or register globally with `code --add-mcp`):
+
+```json
+{
+  "servers": {
+    "resolve-pilot": {
+      "type": "stdio",
+      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+    }
+  }
+}
+```
+
+**Windsurf** — merge into `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`; see [`examples/windsurf_mcp_config.json`](examples/windsurf_mcp_config.json)):
+
+```json
+{
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+    }
+  }
+}
+```
+
+**Grok CLI** — register via `grok mcp add` (check connectivity with `grok mcp doctor resolve-pilot`):
+
+```bash
+grok mcp add resolve-pilot -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+```
+
+or add to `~/.grok/config.toml` (global) or `./.grok/config.toml` (project; see [`examples/grok_config.toml`](examples/grok_config.toml)):
+
+```toml
+[mcp_servers.resolve-pilot]
+command = "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+args = []
+enabled = true
+```
+
+Restart or reload your client after editing its config file; `resolve-pilot` should appear in the MCP tool list.
+
+### Tool timeouts
+
+Local Whisper transcription, preview rendering, scene/quality analysis on long recordings, and large timeline or media imports can run for several minutes, whereas many MCP clients default to a **60-second** per-tool timeout:
+
+- **Codex CLI** (`~/.codex/config.toml`): set `tool_timeout_sec = 300` (default `60`) and `startup_timeout_sec = 30` under `[mcp_servers.resolve-pilot]`.
+- **Claude Code**: set `MCP_TOOL_TIMEOUT=300000` (milliseconds; default `60000`) and optionally `MCP_TIMEOUT=30000` in your shell or under `"env"` in `~/.claude/settings.json`.
+- **Gemini CLI** (`~/.gemini/settings.json`): set `"timeout": 300000` (milliseconds) inside `"mcpServers.resolve-pilot"`.
+- **Antigravity** (`mcp_config.json`): set `"timeoutSeconds": 300` (default `180` s per tool call, `300` s to connect; `-1` disables timeouts).
+- **Clients without a per-server timeout key** (such as VS Code `.vscode/mcp.json`, Cursor, Windsurf, Claude Desktop, and Grok CLI): `transcribe_audio`, `scan_folder(transcribe=true)`, and `render_preview` run long jobs in the background — pass a shorter `wait_seconds` (e.g. `25`–`30`) so each call returns `status: "running"` before the client's 60 s cutoff, then call again with the same arguments to collect the result.
 
 ## Live control in Resolve Free (one click per session)
 
-Ask Claude to *"set up the Resolve bridge"*. It installs a small Lua script into Resolve's Scripts menu. Then, in Resolve:
+Ask your agent to *"set up the Resolve bridge"*. It installs a small Lua script into Resolve's Scripts menu. Then, in Resolve:
 
 **Workspace › Scripts › ResolvePilotBridge**
 
-(Restart Resolve once if it isn't listed yet.) From now on Claude can see the open project and act on it — import the cut it just built, check that every clip landed, add markers, and so on. The bridge stops by itself after an hour without requests. No install wanted? Claude can also hand you the script to paste into **Workspace › Console** (Lua tab).
+(Restart Resolve once if it isn't listed yet.) From now on your agent can see the open project and act on it — import the cut it just built, check that every clip landed, add markers, and so on. The bridge stops by itself after an hour without requests. No install wanted? The agent can also hand you the script to paste into **Workspace › Console** (Lua tab).
 
-> 🔒 While the bridge runs, anything that can write to `~/.resolve-pilot/bridge` can run Lua inside Resolve — the same trust level as your user account. `run_lua` is marked destructive, so clients ask before using it; save your project before letting Claude make large changes.
+> 🔒 While the bridge runs, anything that can write to `~/.resolve-pilot/bridge` can run Lua inside Resolve — the same trust level as your user account. `run_lua` is marked destructive, so clients ask before using it; save your project before letting an agent make large changes.
 
-## What Claude can do
+## What your agent can do
 
-After connecting, ask Claude things like:
+After connecting, ask your agent things like:
 
 - *"Probe this video and tell me its codec, fps, and how many scene cuts it has."*
 - *"Transcribe `~/Footage/interview.mp4` and give me a 4-minute cut of her best answers — put it straight into Resolve."*
@@ -78,7 +189,7 @@ After connecting, ask Claude things like:
 - *"Color-code V2 orange and apply `Kodak2383.cube` to V1."*
 - *"What's on my current timeline? Give every source file its own clip color."*
 - *"Make a vertical 9:16 rough cut from this 30-min talk."*
-- *"Show me what's in this B-roll folder before we pick shots."* (Claude looks at a frame per scene)
+- *"Show me what's in this B-roll folder before we pick shots."* (the agent looks at a frame per scene)
 - *"Find the dead air and black frames in this recording and mark them on the timeline."*
 - *"Drop the drone shot from 0:12 to 0:17 on V2 at the 30-second mark."* (straight into the open timeline)
 
@@ -88,7 +199,7 @@ After connecting, ask Claude things like:
 |---|---|
 | Session | `resolve_pilot_status` · `get_workflow_guide` · `setup_bridge` (install, or `start`: Resolve and the bridge up as far as the machine allows) · `manage_projects` (list / open / create) |
 | Analyze | `scan_folder` (a shoot's files in recording order, transcribed in the background) · `probe_media` · `detect_scenes` · `detect_beats` · `transcribe_audio` (cached, background jobs, word timings) · `scan_speech` (pauses, fillers, repeats, retakes to cut) · `analyze_quality` (silence, black, freeze, loud/quiet) |
-| See | `grab_frames` · `scene_frames` · `read_video` (speech + frames) · `screenshot_resolve` (macOS) · `timeline_frames` (the edit as Resolve renders it, any OS) — images Claude looks at |
+| See | `grab_frames` · `scene_frames` · `read_video` (speech + frames) · `screenshot_resolve` (macOS) · `timeline_frames` (the edit as Resolve renders it, any OS) — images the agent looks at |
 | Plan | `plan_from_transcript` (cuts placed in the real pauses between words; `drop_words`, `max_pause_seconds`; `append_to` cuts several files into one plan) · `plan_from_scenes` · `create_plan` · `get_plan` · `edit_plan` |
 | Export | `export_fcpxml` · `export_srt` (a transcript's own times, or with `plan_id` captions that follow the rough cut) · `render_preview` (the plan as a small MP4 without Resolve, checked automatically: cuts in sound, level jumps, flash clips, dead stretches) |
 | Resolve (auto-routed) | `get_resolve_state` · `import_timeline` (with `plan_id`: the timeline is compared with the plan) · `add_markers` · `edit_markers` (list / delete / update) · `manage_timelines` (list / open / rename / duplicate) · `add_quality_markers` · `set_clip_color` · `apply_lut` (a LUT file, or the built-in `hlg-to-rec709` for pale phone HDR clips) · `grade_clips` (CDL by numbers or copy a grade, verified on the frames) · `queue_render` (preset, or format / codec / size / range) · `make_format_version` (9:16, 4:5, 1:1 copy, centre-cropped) · `render_status` · `add_subtitles` · `add_title` · `checkpoint` (save / restore / .drp backup) · `open_page` |
@@ -98,12 +209,12 @@ After connecting, ask Claude things like:
 | macOS UI | `send_keystroke` · `menu_pick` · `open_ai_feature` |
 
 Designed for agents:
-- **Plans live on the server.** Claude gets a `plan_id` and refines the cut with small operations (`keep`, `trim`, `move`, `insert`, `set`, …) instead of re-sending a whole timeline as JSON.
+- **Plans live on the server.** The agent gets a `plan_id` and refines the cut with small operations (`keep`, `trim`, `move`, `insert`, `set`, …) instead of re-sending a whole timeline as JSON.
 - **Every plan is validated** — clips past the end of their source, dissolves without handles, reused footage, fps mismatches, a music bed that ends early — and the warnings come back with each response.
-- **Transcripts are cached** and numbered; Claude picks segments by index. Long transcriptions keep running in the background instead of timing out.
+- **Transcripts are cached** and numbered; the agent picks segments by index. Long transcriptions keep running in the background instead of timing out.
 - **Edit the open timeline live.** `append_clips` adds a shot or B-roll where it belongs instead of re-importing a whole FCPXML as a new timeline, and returns the items that actually landed, with a warning wherever Resolve did something other than asked.
 - **Read → act → verify.** `get_resolve_state` shows what actually landed in Resolve; `timeline_frames` shows the edit as rendered (grades, titles, transitions); on macOS `screenshot_resolve` shows what the user sees.
-- **Claude can look at footage.** Frames come back as images (one per timestamp, or a single contact sheet to save tokens), so shot choices are made on what is actually in the picture.
+- **Your agent can look at footage.** Frames come back as images (one per timestamp, or a single contact sheet to save tokens), so shot choices are made on what is actually in the picture.
 - **Errors explain themselves** — what failed and what to do next.
 - **Workflow guides** (rough cut, subtitles, music video, color grade, markers, live control + a Resolve Lua API cheat sheet) are served over MCP, as a tool and as prompts.
 - **Known traps, written down.** Every Resolve quirk we hit (subtitles landing at the playhead, `SetLUT` refusing LUTs outside Resolve's folder, transitions listed as clips, a modal dialog blocking the API, ...) is in one ledger with what resolve-pilot does about it, and results point at the trap when it applies.
@@ -137,10 +248,10 @@ State (plans, transcripts, bridge files) lives in `~/.resolve-pilot`; set `RESOL
 
 ```bash
 pip install -e ".[dev]"
-ruff check . && pytest
+ruff check . && RESOLVE_PILOT_CONSOLE=off pytest
 ```
 
-The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI covers mcp SDK 1.x and 2.x.
+See [`AGENTS.md`](AGENTS.md) for contributor guidelines. The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI covers mcp SDK 1.x and 2.x.
 
 ## Status
 
