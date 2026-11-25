@@ -1,4 +1,5 @@
 {
+  "_comment": "Project .mcp.json for Claude Code, or the same shape under user scope. Optional env: set RESOLVE_PILOT_TOOLSET to core for 15 tools, or omit it (full, all 52). Strict JSON: add the key under env only if you want it.",
   "mcpServers": {
     "resolve-pilot": {
       "type": "stdio",

@@ -10,3 +10,5 @@ tool_timeout_sec = 300
 
 [mcp_servers.resolve-pilot.env]
 # RESOLVE_PILOT_HOME = "/ABSOLUTE/PATH/TO/custom-state-dir"
+# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 52).
+# RESOLVE_PILOT_TOOLSET = "core"
