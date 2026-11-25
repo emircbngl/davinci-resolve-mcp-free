@@ -67,10 +67,17 @@ def osascript(script: str, timeout: float = 15.0, on_stdin: bool = False) -> str
 
 
 def is_resolve_running() -> bool:
-    out = osascript(
-        'tell application "System Events" to (name of processes) contains "Resolve"'
-    )
-    return out.lower() == "true"
+    try:
+        out = osascript(
+            'tell application "System Events" to (name of processes) contains "Resolve"'
+        )
+        return out.lower() == "true"
+    except UIAutomationError:
+        proc = subprocess.run(
+            ["lsappinfo", "info", "-only", "pid", "-app", RESOLVE_BUNDLE_ID],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+        return re.search(r'(?:"pid"|\bpid)\s*=\s*\d+', proc.stdout) is not None
 
 
 def frontmost_bundle_id() -> str | None:
@@ -87,7 +94,7 @@ def frontmost_bundle_id() -> str | None:
                               capture_output=True, text=True, timeout=1.0, check=False)
         if info.returncode != 0:
             return None
-        bundle = re.search(r'"CFBundleIdentifier"="([^"]+)"', info.stdout)
+        bundle = re.search(r'(?:"CFBundleIdentifier"|\bbundleID)\s*=\s*"([^"]+)"', info.stdout)
         return bundle.group(1) if bundle else None
     except (OSError, subprocess.TimeoutExpired):
         return None
