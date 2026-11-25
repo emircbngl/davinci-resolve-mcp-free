@@ -1,7 +1,7 @@
 """resolve-pilot MCP server.
 
-Exposes the editing toolkit over Model Context Protocol so Claude Desktop /
-Claude Code can drive a video editing session end-to-end without an API key.
+Exposes the editing toolkit over Model Context Protocol so an MCP agent can
+drive a video editing session end-to-end without an API key.
 
 Tool groups:
 - session:  resolve_pilot_status, get_workflow_guide, setup_bridge
@@ -21,7 +21,7 @@ resolve://guide/{name} (read-only context that costs the agent no tool call).
 
 Run as:
     python -m resolve_pilot.mcp_server
-or via Claude Desktop config (see README).
+or via the client's MCP config (see README).
 """
 # No `from __future__ import annotations`: the MCP SDK builds tool schemas
 # from these signatures, so keep the annotations as real objects.
@@ -67,6 +67,7 @@ from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
 from resolve_pilot.exporters import srt as srt_export
 from resolve_pilot.lua_snippets import library as lua_lib
+from resolve_pilot.schema_portable import portable_schema
 from resolve_pilot.transcribe import store as transcripts
 from resolve_pilot.transcribe import Segment, available_engines
 from resolve_pilot.workflows import get_workflow, list_workflows
@@ -139,6 +140,9 @@ add_title overlays Text+ on a track above V1; never insert titles any other way,
 own title insert splits and ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
 
+Tool list: RESOLVE_PILOT_TOOLSET=core lists the talking-footage loop (about 15 tools). \
+The default full lists every tool.
+
 Conventions: times are seconds unless a parameter says frames. Marker positions can be given \
 in seconds; Resolve converts them with the timeline's real frame rate. Paths must be absolute \
 paths on the machine running this server (~ is expanded).
@@ -193,51 +197,129 @@ def _explain(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
-def _compact_schema(node: Any, parent: str | None = None) -> Any:
-    """Drop pydantic's generated "title" entries ("in_seconds" -> "In Seconds").
+def _inspector_properties_schema(description: str) -> dict[str, Any]:
+    """The closed set of TimelineItem properties, as explicit fields.
 
-    They repeat the field names, and the tool list is loaded into every session:
-    about a tenth of its tokens. Properties that are *named* title are kept.
+    ``dict[str, Any]`` would advertise ``additionalProperties``, which strict
+    clients reject. Names are lowercase; the server still accepts the integer
+    enum values and any casing.
     """
-    if isinstance(node, dict):
-        return {k: _compact_schema(v, k) for k, v in node.items()
-                if not (k == "title" and isinstance(v, str) and parent != "properties")}
-    if isinstance(node, list):
-        return [_compact_schema(v) for v in node]
-    return node
-
-
-def _plain_optionals(schema: dict[str, Any]) -> dict[str, Any]:
-    """Advertise an optional parameter as its type, not as `anyOf [type, null]` + `default
-    null`: a sixth of the schema text, and some clients lose the type behind the anyOf.
-    Leaving the parameter out is how it is omitted; pydantic still accepts null. Only the
-    tool's own parameters: inside nested models null can mean something (audio_bed: null).
-    """
-    props = {}
-    for name, prop in (schema.get("properties") or {}).items():
-        kinds = prop.get("anyOf") if isinstance(prop, dict) else None
-        if (kinds and len(kinds) == 2 and {"type": "null"} in kinds
-                and prop.get("default", 0) is None):
-            (kind,) = [k for k in kinds if k != {"type": "null"}]
-            prop = {**kind, **{k: v for k, v in prop.items() if k not in ("anyOf", "default")}}
-        props[name] = prop
-    return {**schema, "properties": props} if props else schema
+    properties: dict[str, Any] = {}
+    for key, spec in lua_lib.CLIP_PROPERTIES.items():
+        kind = spec[0]
+        if kind == "bool":
+            properties[key] = {"type": "boolean"}
+        elif kind == "number":
+            entry: dict[str, Any] = {"type": "number"}
+            if spec[1] is not None:
+                entry["minimum"] = spec[1]
+            if spec[2] is not None:
+                entry["maximum"] = spec[2]
+            properties[key] = entry
+        else:
+            properties[key] = {"type": "string", "enum": [name.lower() for name in spec[2]]}
+    out: dict[str, Any] = {"type": "object", "properties": properties}
+    if description:
+        out["description"] = description
+    return out
 
 
 def _compact_registered(name: str) -> None:
-    # Both SDKs keep registered tools on a private _tool_manager; if that ever moves,
-    # the tool keeps its full schema, which is fine.
+    """Publish a portable schema. Validation still uses the pydantic model.
+
+    Both SDKs keep registered tools on a private ``_tool_manager``. A missing
+    manager leaves the tool on its original schema; a bug in the rewrite raises
+    so a broken schema cannot ship quietly.
+    """
     try:
         registered = mcp._tool_manager.get_tool(name)
-        registered.parameters = _plain_optionals(_compact_schema(registered.parameters))
-        registered.description = inspect.cleandoc(registered.description or "")
     except Exception:
-        pass
+        return
+    if registered is None:
+        return
+    raw = registered.parameters
+    description = ""
+    if name == "set_clip_properties" and isinstance(raw, dict):
+        prop = (raw.get("properties") or {}).get("properties")
+        if isinstance(prop, dict):
+            description = prop.get("description") or ""
+    schema = portable_schema(raw)
+    if name == "set_clip_properties" and "properties" in schema.get("properties", {}):
+        schema["properties"]["properties"] = _inspector_properties_schema(description)
+    registered.parameters = schema
+    registered.description = inspect.cleandoc(registered.description or "")
 
 
 # Every tool registered through @tool, in order: name -> (function, annotations).
 # resolve://capabilities is built from this, so it cannot drift from the server.
 _TOOLS: dict[str, tuple[Any, ToolAnnotations]] = {}
+
+# The talking-footage loop (one-prompt edit, rough cut, subtitles). Music-video
+# and scene tools, and the secondary live tools, stay on the full list.
+CORE_TOOLS: tuple[str, ...] = (
+    "resolve_pilot_status",
+    "get_workflow_guide",
+    "scan_folder",
+    "transcribe_audio",
+    "scan_speech",
+    "grab_frames",
+    "plan_from_transcript",
+    "edit_plan",
+    "render_preview",
+    "export_fcpxml",
+    "export_srt",
+    "import_timeline",
+    "add_subtitles",
+    "setup_bridge",
+    "get_resolve_state",
+)
+
+
+def toolset_name() -> str:
+    """``RESOLVE_PILOT_TOOLSET`` at call time: ``full`` (default) or ``core``."""
+    raw = os.environ.get("RESOLVE_PILOT_TOOLSET", "full").strip().lower()
+    if raw in ("", "full"):
+        return "full"
+    if raw == "core":
+        return "core"
+    raise ValueError(
+        f"RESOLVE_PILOT_TOOLSET={raw!r} is not valid. Use 'full' (default, every tool) "
+        "or 'core' (the talking-footage loop)."
+    )
+
+
+def _visible_tool_names() -> set[str] | None:
+    if toolset_name() == "full":
+        return None
+    return set(CORE_TOOLS)
+
+
+def _install_toolset_filter() -> None:
+    """Hide non-core tools from list_tools. Calls still resolve by name.
+
+    The protocol handler and ``mcp.list_tools`` both go through the manager,
+    on mcp 1.x and 2.x. Read the env when the list is requested so a test can
+    switch it without re-importing the server.
+    """
+    manager = mcp._tool_manager
+    original = manager.list_tools
+
+    def list_tools(*args, **kwargs):
+        def pick(listed):
+            allowed = _visible_tool_names()
+            if allowed is None:
+                return listed
+            by_name = {item.name: item for item in listed}
+            return [by_name[name] for name in CORE_TOOLS if name in by_name]
+
+        tools = original(*args, **kwargs)
+        if inspect.isawaitable(tools):
+            async def filtered():
+                return pick(await tools)
+            return filtered()
+        return pick(tools)
+
+    manager.list_tools = list_tools
 
 
 def tool(annotations: ToolAnnotations, title: str | None = None):
@@ -2868,9 +2950,9 @@ _PLATFORM_NOTES = {
     "windows_linux": "No UI automation; the bridge covers live control on every OS.",
     "macos_permissions": "Accessibility (send_keystroke, menu_pick, open_ai_feature, page "
                          "shortcuts) and Screen Recording (screenshot_resolve). macOS checks them "
-                         "against the app responsible for this server: under Claude Desktop that is "
-                         "the Python interpreter (Python.app), not Claude. The tools' errors name "
-                         "the app to allow.",
+                         "against the app responsible for this server: the Python interpreter "
+                         "(Python.app) that launched it, not the client app. The tools' errors "
+                         "name the app to allow.",
 }
 
 
@@ -2878,7 +2960,10 @@ def capabilities() -> dict[str, Any]:
     """Which tool works on which channel, plus edition and OS notes (resolve://capabilities)."""
 
     tools: dict[str, Any] = {}
+    visible = _visible_tool_names()
     for name, (fn, ann) in _TOOLS.items():
+        if visible is not None and name not in visible:
+            continue
         hints = ann.model_dump(by_alias=True)
         if name in _TOOL_CHANNELS:
             channels = _TOOL_CHANNELS[name]
@@ -2991,6 +3076,7 @@ def _register_resources() -> None:
                  mime_type="text/markdown")(guide)
 
 
+_install_toolset_filter()
 _register_resources()
 
 
