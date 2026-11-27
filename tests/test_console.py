@@ -1351,3 +1351,42 @@ def test_system_events_fallback_records_and_settles_the_window(monkeypatch):
     assert console._close_window() is False
 
 
+def test_non_console_two_textarea_windows_are_never_typed_into(resolve_ui, tmp_path):
+    ui = resolve_ui
+    marker_name = El("AXTextArea", AXSize=(380.0, 19.0), AXValue="Scene note", AXFocused=True)
+    marker_notes = El("AXTextArea", AXSize=(380.0, 120.0), AXValue="Keep take 2")
+    marker_win = El("AXWindow", AXSubrole="AXFloatingWindow", AXTitle="Edit Marker",
+                    AXChildren=[marker_name, marker_notes])
+    untitled_dialog = El("AXWindow", AXSubrole="AXDialog", AXTitle="",
+                         AXChildren=[El("AXTextArea", AXSize=(200.0, 19.0), AXValue="keep", AXFocused=True),
+                                     El("AXTextArea", AXSize=(200.0, 80.0), AXValue="body")])
+    modal_win = El("AXWindow", AXSubrole="AXFloatingWindow", AXTitle="", AXModal=True,
+                   AXChildren=[El("AXTextArea", AXSize=(200.0, 19.0), AXValue="modal", AXFocused=True),
+                               El("AXTextArea", AXSize=(200.0, 80.0), AXValue="body")])
+
+    # Console is closed while Edit Marker and dialogs with two text areas are open.
+    ui.app.attributes.update(AXFocusedWindow=marker_win, AXWindows=[ui.main, marker_win, untitled_dialog, modal_win])
+    assert ui.quiet.type("return 1") is False
+    assert marker_name.attributes["AXValue"] == "Scene note"
+    assert marker_notes.attributes["AXValue"] == "Keep take 2"
+    assert ui.keys == []
+
+    # When a real Console window (titled "Console" or untitled AXFloatingWindow) is also open,
+    # lookup skips Edit Marker and types into the Console.
+    titled_console = El("AXWindow", AXSubrole="AXStandardWindow", AXTitle="Console",
+                        AXChildren=[ui.shown, ui.entry])
+    ui.app.attributes.update(AXFocusedWindow=marker_win, AXWindows=[marker_win, titled_console])
+    assert ui.quiet.type("return 42") is True
+    assert marker_name.attributes["AXValue"] == "Scene note"
+    assert ui.keys == [(4242, "return 42")]
+
+    # AppleScript consoleWindow() also checks window title and subrole (and compiles cleanly on macOS).
+    assert 'name of w' in console._FIND and '"Console"' in console._FIND
+    assert '"AXDialog"' in console._FIND and '"AXFloatingWindow"' in console._FIND
+    if sys.platform == "darwin":
+        compiled = tmp_path / "find.scpt"
+        proc = subprocess.run(["osacompile", "-o", str(compiled), "-"],
+                              input=console._FIND, text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+
+

@@ -155,8 +155,8 @@ def test_frontmost_bundle_id_parses_macos26_bundleid_format(monkeypatch):
 
 def test_is_resolve_running_falls_back_to_lsappinfo_on_appleevents_denial(monkeypatch):
     class Result:
-        def __init__(self, stdout):
-            self.stdout, self.returncode = stdout, 0
+        def __init__(self, stdout, returncode=0):
+            self.stdout, self.stderr, self.returncode = stdout, "", returncode
 
     def denied(*_a, **_k):
         raise applescript.UIAutomationError("Not authorised to send Apple events to System Events. (-1743)")
@@ -166,6 +166,53 @@ def test_is_resolve_running_falls_back_to_lsappinfo_on_appleevents_denial(monkey
     assert applescript.is_resolve_running() is True
     monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: Result(""))
     assert applescript.is_resolve_running() is False
+
+
+def test_is_resolve_running_uses_lsappinfo_without_osascript_and_falls_back_to_pgrep(monkeypatch):
+    class Result:
+        def __init__(self, stdout="", returncode=0, stderr=""):
+            self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+    monkeypatch.setattr(
+        applescript, "osascript",
+        lambda *_a, **_k: pytest.fail("is_resolve_running must not shell out to osascript"),
+    )
+    calls = []
+
+    def run_lsappinfo(argv, **_kw):
+        calls.append(argv[0])
+        return Result('"pid"=15267\n', 0)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_lsappinfo)
+    assert applescript.is_resolve_running() is True
+    assert applescript.resolve_pid() == 15267
+    assert calls == ["lsappinfo", "lsappinfo"]
+
+    # When lsappinfo is unavailable, pgrep -x Resolve is used as fallback.
+    def run_pgrep_fallback(argv, **_kw):
+        if argv[0] == "lsappinfo":
+            raise FileNotFoundError("lsappinfo")
+        assert argv == ["pgrep", "-x", "Resolve"]
+        return Result("15267\n", 0)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_pgrep_fallback)
+    assert applescript.is_resolve_running() is True
+
+    def run_pgrep_not_running(argv, **_kw):
+        if argv[0] == "lsappinfo":
+            raise FileNotFoundError("lsappinfo")
+        return Result("", 1)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_pgrep_not_running)
+    assert applescript.is_resolve_running() is False
+
+    # When both lsappinfo and pgrep fail, raise UIAutomationError instead of reporting False.
+    def run_both_broken(argv, **_kw):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_both_broken)
+    with pytest.raises(applescript.UIAutomationError, match="Could not check"):
+        applescript.is_resolve_running()
 
 
 def test_frontmost_bundle_id_survives_missing_lsappinfo(monkeypatch):
