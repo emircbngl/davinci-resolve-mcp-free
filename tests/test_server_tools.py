@@ -223,6 +223,38 @@ def test_optional_parameters_are_advertised_as_their_plain_type():
     assert mcp_server.get_workflow_guide(name=None)["guides"]
 
 
+def test_explicit_null_on_an_optional_uses_the_default():
+    """Clients send null for unused optionals. The advertised type stays plain.
+
+    A field typed ``X | None`` keeps None. A field with a real default treats
+    null as omission. A required field still rejects null.
+    """
+    import json
+
+    listed = {t.name: t.model_dump(by_alias=True)["inputSchema"]
+              for t in asyncio.run(mcp_server.mcp.list_tools())}
+    replace = listed["add_subtitles"]["properties"]["replace"]
+    assert replace["type"] == "boolean"
+    assert "null" not in json.dumps(replace)
+    assert "anyOf" not in replace
+
+    subs = mcp_server.mcp._tool_manager.get_tool("add_subtitles").fn_metadata
+    omitted = subs.validate_arguments({"srt_path": "/tmp/a.srt"})
+    explicit = subs.validate_arguments({
+        "srt_path": "/tmp/a.srt", "replace": None, "max_lines": None, "channel": None,
+    })
+    assert omitted["replace"] is False and explicit["replace"] is False
+    assert explicit["max_lines"] == 2 and explicit["channel"] == "auto"
+
+    guide = mcp_server.mcp._tool_manager.get_tool("get_workflow_guide").fn_metadata
+    assert guide.validate_arguments({})["name"] is None
+    assert guide.validate_arguments({"name": None})["name"] is None
+
+    with pytest.raises(ValidationError):
+        mcp_server.mcp._tool_manager.get_tool("get_plan").fn_metadata.validate_arguments(
+            {"plan_id": None})
+
+
 def test_advertised_schemas_carry_no_generated_titles():
     import asyncio
     import json as _json
