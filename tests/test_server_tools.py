@@ -274,6 +274,12 @@ def test_explicit_null_on_an_optional_uses_the_default():
     assert "anyOf" not in replace
 
     subs = mcp_server.mcp._tool_manager.get_tool("add_subtitles").fn_metadata
+    # mcp 1.x validates through pre_parse_json. mcp 2.x validate_arguments does too.
+    cleaned = subs.pre_parse_json({
+        "srt_path": "/tmp/a.srt", "replace": None, "max_lines": None, "channel": None,
+    })
+    assert cleaned["srt_path"] == "/tmp/a.srt"
+    assert "replace" not in cleaned and "max_lines" not in cleaned and "channel" not in cleaned
     omitted = subs.validate_arguments({"srt_path": "/tmp/a.srt"})
     explicit = subs.validate_arguments({
         "srt_path": "/tmp/a.srt", "replace": None, "max_lines": None, "channel": None,

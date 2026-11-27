@@ -253,6 +253,13 @@ def _null_as_omitted_keys(model: Any) -> set[str]:
     return keys
 
 
+def _without_null_optionals(arguments: dict[str, Any], drop: set[str]) -> dict[str, Any]:
+    return {
+        key: value for key, value in arguments.items()
+        if not (key in drop and value is None)
+    }
+
+
 def _accept_explicit_null(meta: Any) -> None:
     """Let an unused optional arrive as null. The published schema stays plain.
 
@@ -261,23 +268,38 @@ def _accept_explicit_null(meta: Any) -> None:
     send ``null``. A field annotated to take None keeps it. Any other optional
     treats null as "leave the key out" and uses its default. Required fields
     still fail validation.
+
+    mcp 2.x checks arguments in ``validate_arguments``. mcp 1.x checks them in
+    ``pre_parse_json`` and has no ``validate_arguments``, so both are covered.
     """
     model = getattr(meta, "arg_model", None)
-    validate = getattr(meta, "validate_arguments", None)
-    if model is None or not callable(validate):
+    if model is None:
         return
     drop = _null_as_omitted_keys(model)
-    if not drop:
+    pre_parse = getattr(meta, "pre_parse_json", None)
+    if drop and callable(pre_parse):
+        def pre_parse_json(data: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(data, dict):
+                data = _without_null_optionals(data, drop)
+            return pre_parse(data)
+        object.__setattr__(meta, "pre_parse_json", pre_parse_json)
+
+    validate = getattr(meta, "validate_arguments", None)
+    if callable(validate):
+        if not drop:
+            return
+
+        def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(arguments, dict):
+                arguments = _without_null_optionals(arguments, drop)
+            return validate(arguments)
+        object.__setattr__(meta, "validate_arguments", validate_arguments)
         return
 
+    # mcp 1.x has no validate_arguments. The tool call uses pre_parse_json.
     def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(arguments, dict):
-            arguments = {
-                key: value for key, value in arguments.items()
-                if not (key in drop and value is None)
-            }
-        return validate(arguments)
-
+        parsed = meta.pre_parse_json(arguments)
+        return model.model_validate(parsed).model_dump_one_level()
     object.__setattr__(meta, "validate_arguments", validate_arguments)
 
 
