@@ -489,6 +489,7 @@ function Project:GetRenderJobStatus(id)
 end
 -- Copies mock.png_path (a real PNG set by the test) and records the playhead it saw.
 function Project:ExportCurrentFrameAsStill(path)
+  if resolve.page == "deliver" then return false end -- fails on Deliver (measured on 21.2.0 Free)
   local src = mock.png_path and io.open(mock.png_path, "rb")
   local f = io.open(path, "wb")
   if not (src and f) then return false end

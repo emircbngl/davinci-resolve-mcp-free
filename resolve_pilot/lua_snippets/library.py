@@ -703,7 +703,9 @@ else
   for i = 1, #items do targets[#targets + 1] = i - 1 end
 end
 local page, playhead = resolve:GetCurrentPage(), timeline:GetCurrentTimecode()
-local on_page = page == "cut" or page == "edit" or page == "color" or page == "fairlight" or page == "deliver"
+local playhead_pages = {to_lua(list(_PLAYHEAD_PAGES))}
+local on_page = false
+for _, p in ipairs(playhead_pages) do if p == page then on_page = true end end
 if not on_page then resolve:OpenPage("edit") end
 local function still(it, tag, i)
   if not still_dir then return nil end
