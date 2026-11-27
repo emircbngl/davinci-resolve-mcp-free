@@ -187,13 +187,24 @@ TRAPS: tuple[Trap, ...] = (
                  "its last 131,072 characters and drops a longer line whole, so answers come in "
                  "parts of 60,000. Resolve stays in the background: System Events does not list "
                  "the Console then (the panel hides), but Accessibility hands it out as Resolve's "
-                 "focused window and a Return sent to Resolve's process runs the line. Resolve "
-                 "comes to the front only when the Console cannot be reached that way (closed, "
-                 "a dialog open; RESOLVE_PILOT_CONSOLE=front asks for it always) and then stays "
-                 "there for RESOLVE_PILOT_CONSOLE_HOLD seconds after a call (default 4). On "
-                 "Windows and Linux the manual channel is left: give the user lua_code and the "
-                 "instructions. The 21.2.0 measurement found no other file primitive, so none "
-                 "was added beside io, and ffi where io is missing.",
+                 "focused window and a Return sent to Resolve's process runs the line (AXConfirm "
+                 "and trailing newlines on the Console input do nothing; AXRaise is its only "
+                 "action). Opening a closed Workspace > Console activates Resolve for ~0.23 s "
+                 "before focus is returned immediately to the user's app. Because the Console is "
+                 "an AXFloatingWindow (Quartz layer 3 above the layer-0 project window) that "
+                 "cannot be ordered behind Resolve, AXMinimized refuses input focus without "
+                 "unminimizing (~0.6-1.3 s Dock animation), and macOS clamps off-screen "
+                 "AXPosition values to a display edge (~40x24 px at minimum AXSize 66x25), a "
+                 "server-opened Console is immediately shrunk and parked at the bottom-right "
+                 "display corner and kept open across bursts so later requests steal zero focus "
+                 "(restored and closed on server exit; RESOLVE_PILOT_CONSOLE_WINDOW=keep leaves "
+                 "it untouched). A Console the user already had open is restored in place. "
+                 "Resolve otherwise comes to the front only when the Console cannot be reached "
+                 "quietly (a modal dialog or Project Manager open; RESOLVE_PILOT_CONSOLE=front "
+                 "asks for it always) and then stays there for RESOLVE_PILOT_CONSOLE_HOLD seconds "
+                 "after a call (default 4). On Windows and Linux the manual channel is left: give "
+                 "the user lua_code and the instructions. The 21.2.0 measurement found no other "
+                 "file primitive, so none was added beside io, and ffi where io is missing.",
         source="measured",
         measured_on="21.2.0 Free, macOS (21.1.x: reported)",
         tools=("setup_bridge", "run_lua", "resolve_pilot_status"),

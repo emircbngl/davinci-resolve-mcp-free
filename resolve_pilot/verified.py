@@ -86,8 +86,10 @@ LIVE_CONSOLE: dict[str, str] = {
     "resolve_pilot_status": "channel is console",
     "setup_bridge": "start with Resolve open: the Console answers, no bridge",
     "run_lua": "values, print output, Lua errors; a 370 KB answer in seven parts; two print "
-               "lines captured and a request global still there on the next call",
-    "get_resolve_state": "198 clips with their sources; markers",
+               "lines captured and a request global still there on the next call; background run "
+               "with Finder frontmost and parked Console",
+    "get_resolve_state": "198 clips with their sources; markers; background run with Finder "
+                         "frontmost and parked Console",
     "import_timeline": "the 198-clip cut with plan_id: every clip on the plan's frames",
     "manage_projects": "list; create an empty project; open the first one again; a wrong name",
     "manage_timelines": "list, open",
@@ -100,7 +102,7 @@ LIVE_CONSOLE: dict[str, str] = {
     "set_tracks": "rename, add a video track",
     "add_title": "Turkish letters, seen in a frame",
     "grade_clips": "saturation 0, measured on exported frames and seen",
-    "edit_markers": "list, update, delete",
+    "edit_markers": "list, update, delete; background run with Finder frontmost",
     "add_quality_markers": "markers from a file's silent stretch",
     "export_timeline": "FCPXML, EDL",
     "make_format_version": "9:16 copy",
@@ -108,7 +110,8 @@ LIVE_CONSOLE: dict[str, str] = {
     "open_page": "color, edit, deliver, media",
     "apply_lut": "the built-in hlg-to-rec709 on 198 clips, looked at with timeline_frames",
     "add_markers": "seconds and a Turkish note on a 23.976 timeline from FCPXML (frame 1439 "
-                   "is 00:00:59:23) and a 29.97 DF timeline (frame 1798 is 00:00:59;28)",
+                   "is 00:00:59:23) and a 29.97 DF timeline (frame 1798 is 00:00:59;28); "
+                   "background run with Finder frontmost and parked Console",
     "add_subtitles": "a plan's 176 captions, then replaced",
     "timeline_frames": "three positions from four pages; from Deliver the stills are taken on Edit",
     "checkpoint": "save, list, restore, .drp backup",
