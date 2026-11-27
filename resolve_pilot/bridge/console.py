@@ -91,7 +91,20 @@ _FIND = '''
 on consoleWindow()
 	tell application "System Events" to tell process "Resolve"
 		repeat with i from 1 to (count of windows)
-			if (count of text areas of window i) is 2 then return i
+			set w to window i
+			if (count of text areas of w) is 2 then
+				set winTitle to ""
+				try
+					set rawTitle to name of w
+					if rawTitle is not missing value then set winTitle to rawTitle as text
+				end try
+				set winSubrole to ""
+				try
+					set rawSubrole to subrole of w
+					if rawSubrole is not missing value then set winSubrole to rawSubrole as text
+				end try
+				if (winTitle is "Console" and winSubrole is not in {"AXDialog", "AXSystemDialog"}) or (winTitle is "" and winSubrole is in {"", "AXFloatingWindow"}) then return i
+			end if
 		end repeat
 	end tell
 	return 0
@@ -539,6 +552,24 @@ _FOCUS_SECONDS = 0.5
 _LOST_RETURNS = 2       # so many Returns in a row that did not arrive: stop sending them so
 
 
+def _is_console_window(window: ax.Element) -> bool:
+    """Whether `window` is Resolve's Console rather than a dialog or tool window with two text areas.
+
+    On Resolve 21.2.0 Free (macOS), the Console is an untitled AXFloatingWindow (AXTitle == "")
+    while dialogs and floating tools carry their own title ("Edit Marker", "Dialog", "Message",
+    ...); also accept an explicit "Console" title on non-dialog windows.
+    """
+    if window.get("AXModal") is True:
+        return False
+    title = (window.get("AXTitle") or "").strip()
+    subrole = window.get("AXSubrole") or ""
+    if title == "Console":
+        return subrole not in ("AXDialog", "AXSystemDialog")
+    if title != "":
+        return False
+    return subrole in ("", "AXFloatingWindow")
+
+
 class _Quiet:
     """Resolve's Console with Resolve left where it is.
 
@@ -755,7 +786,7 @@ class _Quiet:
             got = app.get(attribute)
             windows += got if isinstance(got, list) else [got]
         for window in windows:
-            if not isinstance(window, ax.Element):
+            if not isinstance(window, ax.Element) or not _is_console_window(window):
                 continue
             areas = [k for k in window.get("AXChildren") or []
                      if isinstance(k, ax.Element) and k.get("AXRole") == "AXTextArea"]
