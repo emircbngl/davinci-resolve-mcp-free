@@ -9,6 +9,7 @@
 - Multi-agent setup. README "Connecting your agent" covers Claude Desktop, Claude Code, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, and Grok CLI, with a template for each in `examples/`. Contributor notes moved from `claude.md` to `AGENTS.md`, with short `CLAUDE.md` and `GEMINI.md` pointers. A November 2026 server read-through is in `docs/audit-2026-11.md`.
 
 ### Fixed
+- `resolve://state` reads Resolve through the Console when a quiet read is ready, and no longer says that every Console read brings Resolve to the front. The unused Speed Warp helper is gone.
 - Schema compaction writes a failure to stderr instead of dropping it. UI automation adds an Accessibility hint only when macOS denied assistive access, not on every UI error.
 - The file bridge quotes its folder before creating it and tells the user to leave Resolve open for their MCP agent.
 - macOS permission hints name the app that actually needs access, including when a shell or `uv` sits between Python.app and the host's `disclaimer` helper, and they do not tell the user to allow a particular MCP client.

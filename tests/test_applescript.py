@@ -81,10 +81,17 @@ def test_menu_pick_raises_on_studio_upsell(monkeypatch):
         applescript.menu_pick(["Timeline", "Detect Scene Cuts"])
 
 
+def test_speed_warp_helper_is_not_part_of_the_ui_tools():
+    from resolve_pilot import mcp_server
+    from resolve_pilot.ui_automation import ai_features
+    assert not hasattr(ai_features, "open_speed_warp")
+    assert "speed_warp" not in ai_features.LABELS
+    assert "speed_warp" not in mcp_server.open_ai_feature.__annotations__["feature"].__args__
+
+
 def test_trigger_returns_not_ok_on_studio_upsell(monkeypatch):
     from resolve_pilot.ui_automation import ai_features
     monkeypatch.setattr(applescript, "focus_resolve", lambda: True)
-    monkeypatch.setattr(ai_features, "focus_resolve", lambda: True)
     monkeypatch.setattr(applescript, "osascript", lambda *_a, **_k: "STUDIO_ONLY")
     out = ai_features.trigger_scene_cut_detection()
     assert out["ok"] is False

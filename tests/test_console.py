@@ -1136,6 +1136,16 @@ def test_status_and_the_state_resource_do_not_touch_the_console(con, monkeypatch
         "connected": True, "channel": "console", "next_steps": mcp_server._state_snapshot()["next_steps"]}
     assert mcp_server.setup_bridge("status")["console"]["usable"] is True
     assert con.typed == [] and con.activated == []
+    assert "every read" not in " ".join(mcp_server._state_snapshot()["next_steps"])
+
+
+def test_state_snapshot_reads_when_a_quiet_console_is_ready(con, monkeypatch):
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "Free edition"))
+    con.background = True
+    out = mcp_server._state_snapshot()
+    assert out["connected"] is True and out["channel"] == "console"
+    assert out["project"] == "Test Project"
+    assert con.activated == []
 
 
 def test_status_says_what_is_missing_for_the_console(monkeypatch):
