@@ -372,7 +372,7 @@ def apply_lut_report(lut_path: str, track: int = 1, node_index: int = 1,
     return out
 
 
-_PLAYHEAD_PAGES = ("cut", "edit", "color", "fairlight", "deliver")
+_PLAYHEAD_PAGES = ("cut", "edit", "color", "fairlight")
 
 
 def frames_to_timecode(total: int, fps: float, drop_frame: bool) -> str:

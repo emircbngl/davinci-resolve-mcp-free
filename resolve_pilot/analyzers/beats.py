@@ -32,7 +32,7 @@ def _ffmpeg() -> str:
     return p
 
 
-def _decode_mono(path: str | Path, sr: int = 22050) -> tuple[array, int]:
+def _decode_mono(path: str | Path, sr: int = 22050, timeout: float = 1800.0) -> tuple[array, int]:
     """Decode a file to mono signed 16-bit samples at the given sample rate.
 
     Raw PCM rather than WAV: piped WAV output has no valid size header (ffmpeg
@@ -43,7 +43,7 @@ def _decode_mono(path: str | Path, sr: int = 22050) -> tuple[array, int]:
         "-i", str(path), "-vn",
         "-ac", "1", "-ar", str(sr), "-f", "s16le", "-acodec", "pcm_s16le", "-",
     ]
-    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    raw = subprocess.run(cmd, capture_output=True, check=True, timeout=timeout).stdout
     samples = array("h")
     samples.frombytes(raw[: len(raw) // 2 * 2])
     if sys.byteorder == "big":

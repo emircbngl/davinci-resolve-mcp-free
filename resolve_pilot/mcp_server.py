@@ -567,7 +567,7 @@ def setup_bridge(
     idle_minutes: Annotated[int, Field(ge=1, le=24 * 60,
                                        description="Bridge exits after this long without requests.")] = 60,
     wait_seconds: Annotated[int, Field(ge=0, le=300, description=(
-        "start: how long to wait for Resolve and the bridge to come up."))] = 90,
+        "start: how long to wait for Resolve and the bridge to come up."))] = 45,
 ) -> dict[str, Any]:
     """Set up the live Lua bridge that lets you control Resolve directly — in the Free edition too.
 
@@ -781,19 +781,125 @@ def probe_media(path: str) -> dict[str, Any]:
     return analyzers.probe_media(path).to_dict()
 
 
+JobWait = Annotated[float, Field(ge=0, le=600, description=(
+    "Seconds to wait before returning status='running' (poll again with the same arguments)."))]
+# How long tools that run an analysis on the side (plan_from_scenes, add_quality_markers)
+# wait for it before answering status='running'; inside 60 s client tool timeouts.
+ANALYSIS_WAIT = 45.0
+
+
+def _analysis_job(
+    kind: str,
+    path: str,
+    params: list[Any],
+    compute,
+    encode,
+    decode,
+    wait_seconds: float,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Run an ffmpeg analysis through ``_jobs.run`` and cache results on disk per file."""
+    p = Path(path).expanduser()
+    try:
+        resolved = p.resolve()
+        st = resolved.stat()
+        file_id: list[Any] = [str(resolved), st.st_size, st.st_mtime_ns]
+        cacheable = True
+    except OSError:
+        file_id = [str(p), None, None]
+        cacheable = False
+    digest = hashlib.sha1(json.dumps([kind, file_id, params], sort_keys=True).encode()).hexdigest()[:14]
+    job_key = f"{kind}-{digest}"
+    cache_path = state_dir("analysis") / f"{job_key}.json" if cacheable else None
+    if cache_path is not None and not refresh and not _jobs.is_running(job_key) and cache_path.is_file():
+        try:
+            saved = json.loads(cache_path.read_text(encoding="utf-8"))
+            return {"status": "done", "result": decode(saved)}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def work(_report):
+        raw = compute()
+        if cache_path is not None:
+            tmp = cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(encode(raw), ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache_path)
+        return raw
+
+    return _jobs.run(job_key, work, wait_seconds)
+
+
+def _scenes_job(path: str, threshold: float, wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "scenes",
+        path,
+        [round(float(threshold), 4)],
+        lambda: analyzers.detect_scenes(path, threshold=threshold),
+        lambda cuts: [c.to_dict() for c in cuts],
+        lambda rows: [analyzers.SceneCut(pts_seconds=float(r["pts_seconds"]), score=float(r["score"])) for r in rows],
+        wait_seconds,
+        refresh,
+    )
+
+
+def _beats_job(path: str, min_seconds_between: float, energy_threshold_db: float,
+               wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "beats",
+        path,
+        [round(float(min_seconds_between), 6), round(float(energy_threshold_db), 4)],
+        lambda: analyzers.detect_beats(path, min_seconds_between=min_seconds_between,
+                                       energy_threshold_db=energy_threshold_db),
+        lambda beats: [b.to_dict() for b in beats],
+        lambda rows: [analyzers.Beat(pts_seconds=float(r["pts_seconds"]), strength=float(r["strength"])) for r in rows],
+        wait_seconds,
+        refresh,
+    )
+
+
+def _quality_job(path: str, window_seconds: float, merge_gap_seconds: float,
+                 wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "quality",
+        path,
+        [round(float(window_seconds), 4), round(float(merge_gap_seconds), 4)],
+        lambda: analyzers.analyze_quality(path, window_seconds=window_seconds,
+                                          merge_gap_seconds=merge_gap_seconds),
+        lambda pair: {"spans": [s.to_dict() for s in pair[0]], "meta": pair[1]},
+        lambda data: ([analyzers.quality.Span(**s) for s in data["spans"]], data["meta"]),
+        wait_seconds,
+        refresh,
+    )
+
+
+def _job_running(job: dict[str, Any], doing: str, tool_name: str) -> dict[str, Any]:
+    """The answer for a background analysis that has not finished within wait_seconds."""
+    return {
+        "status": "running",
+        "job_id": job["job_id"],
+        "elapsed_seconds": job["elapsed_seconds"],
+        "next_step": f"Still {doing} in the background. Call {tool_name} again with the same arguments.",
+    }
+
+
 @tool(READ, title="Detect scene cuts")
 def detect_scenes(
     path: str,
     threshold: Annotated[float, Field(ge=0, le=100, description=(
         "Lower = more sensitive (8 catches lighting changes); 30+ returns only hard cuts."))] = 10.0,
     limit: Annotated[int, Field(ge=1, description="Return at most this many cuts (the strongest).")] = 500,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Detect scene cuts in a video with ffmpeg's scdet filter.
 
-    Returns cut times in seconds with a 0-100 score. Decoding is roughly real-time or
-    faster, so hour-long files take a while.
+    Returns cut times in seconds with a 0-100 score. Long files keep running in the
+    background: if `status` is "running", call detect_scenes again with the same arguments.
     """
-    cuts = analyzers.detect_scenes(path, threshold=threshold)
+    job = _scenes_job(path, threshold, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "detecting scenes", "detect_scenes")
+    cuts = job["result"]
     kept = sorted(sorted(cuts, key=lambda c: -c.score)[:limit], key=lambda c: c.pts_seconds)
     return {
         "count": len(cuts),
@@ -808,13 +914,18 @@ def detect_beats(
     min_seconds_between: Annotated[float, Field(gt=0, description="Smallest gap between beats (0.2 caps at 300 BPM).")] = 0.20,
     energy_threshold_db: Annotated[float, Field(description="Relative to the loudest onset; higher (less negative) keeps fewer, stronger beats.")] = -25.0,
     min_strength: Annotated[float, Field(ge=0, le=1, description="Drop beats weaker than this (0-1).")] = 0.0,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Detect beats / onsets in a song (energy based) for cutting to music.
 
     `beats` is a list of [seconds, strength 0-1]. `tempo_bpm_estimate` is a rough guide only.
+    Long files return `status: "running"`; call detect_beats again with the same arguments.
     """
-    beats = analyzers.detect_beats(path, min_seconds_between=min_seconds_between,
-                                   energy_threshold_db=energy_threshold_db)
+    job = _beats_job(path, min_seconds_between, energy_threshold_db, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "detecting beats", "detect_beats")
+    beats = job["result"]
     kept = [b for b in beats if b.strength >= min_strength]
     return {
         "count": len(kept),
@@ -887,16 +998,22 @@ def scene_frames(
         "At most this many scenes are shown, spread evenly over the video."))] = 16,
     offset_seconds: Annotated[float, Field(ge=0, description=(
         "Sample this long after each cut (capped at the scene's middle), past transitions."))] = 0.4,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> CallToolResult:
     """See what is in a video: detect its scenes and return one representative frame per scene.
 
     The fastest way to get a visual overview of unfamiliar footage. `scenes` lists every
     scene's start/end; the frames show a sample of them (all when they fit max_frames).
+    Long files return `status: "running"`; call scene_frames again with the same arguments.
     """
     info = analyzers.probe_media(path)
     if not info.video_codec:
         raise ValueError(f"{Path(path).name} has no video stream.")
-    cuts = analyzers.detect_scenes(path, threshold=threshold)
+    job = _scenes_job(path, threshold, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _content(_job_running(job, "detecting scenes", "scene_frames"))
+    cuts = job["result"]
     starts = [0.0] + [c.pts_seconds for c in cuts if 0.0 < c.pts_seconds < info.duration_seconds]
     ends = starts[1:] + [info.duration_seconds]
     points = frame_grab.sample_points(starts, offset_seconds, info.duration_seconds)
@@ -920,12 +1037,9 @@ def scene_frames(
 QualityKind = Literal["silence", "black", "freeze", "loud", "quiet"]
 
 
-def _quality_spans(path: str, kinds: list[str] | None, min_seconds: float, window_seconds: float,
-                   merge_gap_seconds: float) -> tuple[list, dict[str, Any]]:
-    spans, meta = analyzers.analyze_quality(path, window_seconds=window_seconds,
-                                            merge_gap_seconds=merge_gap_seconds)
+def _filter_quality_spans(spans: list, kinds: list[str] | None, min_seconds: float) -> list:
     wanted = set(kinds or analyzers.quality.KINDS)
-    return [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds], meta
+    return [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds]
 
 
 @tool(READ, title="Analyze quality")
@@ -937,6 +1051,8 @@ def analyze_quality(
         "loud/quiet are judged against the median level of this window around each moment."))] = 30.0,
     merge_gap_seconds: Annotated[float, Field(ge=0, le=10, description="Join same-kind spans closer than this.")] = 0.5,
     limit: Annotated[int, Field(ge=1, description="Return at most this many spans (the strongest and longest).")] = 200,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Find questionable or notable stretches: silence, black frames, frozen picture,
     and audio that is unusually loud or quiet for its surroundings.
@@ -944,9 +1060,14 @@ def analyze_quality(
     Times are seconds in the media file. Use it to skip dead air and black/frozen
     footage when planning a cut, or turn the spans into timeline markers with
     add_quality_markers. Detectors missing from this ffmpeg build are listed in
-    `detectors_skipped`.
+    `detectors_skipped`. Long files return `status: "running"`; call analyze_quality again
+    with the same arguments.
     """
-    spans, meta = _quality_spans(path, kinds, min_seconds, window_seconds, merge_gap_seconds)
+    job = _quality_job(path, window_seconds, merge_gap_seconds, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "analyzing quality", "analyze_quality")
+    all_spans, meta = job["result"]
+    spans = _filter_quality_spans(all_spans, kinds, min_seconds)
     kept = sorted(spans, key=lambda s: -(s.score * (s.end - s.start)))[:limit]
     kept.sort(key=lambda s: (s.start, s.kind))
     counts: dict[str, int] = {}
@@ -1347,9 +1468,16 @@ def plan_from_scenes(
     min_duration: Annotated[float, Field(ge=0, description="Skip scenes shorter than this.")] = 1.0,
     fps: Annotated[float | None, Field(gt=0)] = None,
 ) -> dict[str, Any]:
-    """Draft a rough cut with one clip per scene; refine it with edit_plan."""
+    """Draft a rough cut with one clip per scene; refine it with edit_plan.
+
+    Without `cuts`, scenes are detected first (in the background on long files: on
+    `status: "running"` call plan_from_scenes again with the same arguments).
+    """
     if cuts is None:
-        scene_cuts = analyzers.detect_scenes(source_path, threshold=threshold)
+        job = _scenes_job(source_path, threshold, wait_seconds=ANALYSIS_WAIT)
+        if job["status"] == "running":
+            return _job_running(job, "detecting scenes", "plan_from_scenes")
+        scene_cuts = job["result"]
     else:
         scene_cuts = [analyzers.SceneCut(pts_seconds=float(t), score=0.0) for t in cuts]
     plan = roughcut.plan_from_scenes(source_path, scene_cuts, title=title,
@@ -1699,7 +1827,7 @@ def render_preview(
     transcript_ids: Annotated[list[str] | None, Field(description=(
         "Transcripts of the plan's sources for captions, when the plan does not know them (see export_srt)."))] = None,
     wait_seconds: Annotated[float, Field(ge=0, le=600, description=(
-        "How long to wait; on `status: running` call again with the same arguments."))] = 60.0,
+        "How long to wait; on `status: running` call again with the same arguments."))] = 45.0,
     refresh: Annotated[bool, Field(description="Render again even if this plan's preview is up to date.")] = False,
 ) -> dict[str, Any]:
     """Watch a plan without Resolve: render it to a small MP4 and check it automatically.
@@ -1750,7 +1878,7 @@ def render_preview(
     job = _jobs.run(f"preview-{plan_id}-{key}-{refresh}", work, wait_seconds)
     if job["status"] == "running":
         done, total = job["progress"] or [0, len(plan.clips)]
-        return {"status": "running", "elapsed_seconds": job["elapsed_seconds"],
+        return {"status": "running", "job_id": job["job_id"], "elapsed_seconds": job["elapsed_seconds"],
                 "pieces_done": done, "pieces": total,
                 "next_step": "Call render_preview again with the same arguments."}
     return finish(job["result"], cached=False)
@@ -1863,7 +1991,7 @@ def import_media(
     rows_bin = lua_lib.normalize_bin(bin)
     return control.perform(lua_lib.snippet_import_media(full, rows_bin),
                            lambda: _studio().import_media(full, rows_bin),
-                           channel, timeout=60.0 + 5.0 * len(full))
+                           channel, timeout=45.0 + 5.0 * len(full))
 
 
 class ClipIn(BaseModel):
@@ -1920,7 +2048,7 @@ def append_clips(
     code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps)
     return control.perform(
         code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps),
-        channel, timeout=60.0 + 10.0 * len(rows))
+        channel, timeout=45.0 + 10.0 * len(rows))
 
 
 @tool(DESTRUCTIVE, title="Remove clips")
@@ -2053,7 +2181,8 @@ def _combine_same_frame(markers: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def add_quality_markers(
     path: Annotated[str, Field(description="The media file the spans come from.")],
     spans: Annotated[list[QualitySpanIn] | None, Field(description=(
-        "Spans from analyze_quality (start, end, kind, score). Omit to analyze path now."))] = None,
+        "Spans from analyze_quality (start, end, kind, score). Omit to analyze path now "
+        "(long files answer status 'running': call again with the same arguments)."))] = None,
     kinds: Annotated[list[QualityKind] | None, Field(description="Only these kinds; omit for all.")] = None,
     min_seconds: Annotated[float, Field(ge=0, description="Skip spans shorter than this.")] = 0.5,
     timeline_start_seconds: Annotated[float, Field(ge=0, description=(
@@ -2077,7 +2206,10 @@ def add_quality_markers(
     freeze Lavender, loud Red, quiet Sky.
     """
     if spans is None:
-        found, _meta = _quality_spans(path, kinds, min_seconds, 30.0, 0.5)
+        job = _quality_job(path, 30.0, 0.5, wait_seconds=ANALYSIS_WAIT)
+        if job["status"] == "running":
+            return _job_running(job, "analyzing quality", "add_quality_markers")
+        found = _filter_quality_spans(job["result"][0], kinds, min_seconds)
     else:
         wanted = set(kinds or QUALITY_MARKER_COLORS)
         found = [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds]
@@ -2584,7 +2716,7 @@ def add_title(
         lua_lib.snippet_add_title(text, start_seconds, duration_seconds, track, size,
                                   tuple(position) if position else None,
                                   tuple(color) if color else None, font, style),
-        None, channel, timeout=60.0)
+        None, channel, timeout=45.0)
 
 
 @tool(EDIT_RESOLVE, title="Checkpoints and project backup")
@@ -2664,7 +2796,7 @@ def grade_clips(
         out = control.perform(
             lua_lib.snippet_grade_clips(track, indices, slope, offset, power, saturation, node,
                                         copy_from, tmp if verify else None),
-            None, channel, timeout=60.0)
+            None, channel, timeout=45.0)
         if out.get("channel") == "manual" or not out.get("ok"):
             return out
         for row in out.get("clips", []):
@@ -2704,7 +2836,7 @@ def make_format_version(
     render with queue_render(format='mp4', codec='H264', width=..., height=...).
     """
     return control.perform(lua_lib.snippet_make_format_version(aspect, name, fill, width, height),
-                           None, channel, timeout=60.0)
+                           None, channel, timeout=45.0)
 
 
 @tool(EDIT_RESOLVE, title="Projects: list, open, create")
@@ -2829,16 +2961,20 @@ def timeline_frames(
         return _frames_result(header, frames, labels, layout, folder)
 
 
+RENDER_STATUS_MAX_WAIT = 45.0   # per call, inside the 60 s tool timeout many MCP clients use
+
+
 @tool(READ, title="Render status")
 def render_status(
     wait_seconds: Annotated[float, Field(ge=0, le=3600, description=(
-        "Keep polling until Resolve stops rendering or this many seconds pass; 0 = just look."))] = 0.0,
+        "Keep polling until Resolve stops rendering or this many seconds pass (at most "
+        f"{RENDER_STATUS_MAX_WAIT:g} per call; call again while `done` is false); 0 = just look."))] = 0.0,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Render queue: every job's status, percent done and time left, and whether Resolve is
     rendering. Call after queue_render(start=true) to know when the file is ready."""
     import time
-    deadline = time.monotonic() + wait_seconds
+    deadline = time.monotonic() + min(wait_seconds, RENDER_STATUS_MAX_WAIT)
     while True:
         out = control.perform(lua_lib.snippet_render_status(),
                               lambda: _studio().render_jobs_status(), channel)

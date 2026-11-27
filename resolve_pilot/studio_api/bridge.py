@@ -28,14 +28,13 @@ def _candidate_paths() -> tuple[Path, Path]:
     """Return (modules_path, lib_path) for the current platform."""
     sysname = platform.system()
     if sysname == "Darwin":
+        from resolve_pilot.resolve_app import MAC_RESOLVE_APPS
         modules = Path(
             "/Library/Application Support/Blackmagic Design/DaVinci Resolve"
             "/Developer/Scripting/Modules"
         )
-        lib = Path(
-            "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries"
-            "/Fusion/fusionscript.so"
-        )
+        libs = [app / "Contents/Libraries/Fusion/fusionscript.so" for app in MAC_RESOLVE_APPS]
+        lib = next((p for p in libs if p.exists()), libs[0])
     elif sysname == "Windows":
         modules = Path(
             os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
