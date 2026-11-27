@@ -789,6 +789,24 @@ def test_waiting_behind_another_request_reports_busy(live_bridge):
 
 
 @needs_luajit
+def test_waiting_for_a_turn_and_running_share_one_deadline(live_bridge):
+    # The wait for the turn used to be followed by a fresh, full timeout to run, so a
+    # call could take twice its timeout and outlive a 60 s client tool timeout.
+    import threading
+    t = threading.Thread(target=lambda: bridge.exec_lua('os.execute("sleep 1") return 1', timeout=20))
+    t.start()
+    time.sleep(0.2)
+    began = time.monotonic()
+    with pytest.raises(bridge.BridgeError):
+        bridge.exec_lua('os.execute("sleep 3") return 2', timeout=2.4)
+    assert time.monotonic() - began < 2.9
+    t.join()
+    deadline = time.monotonic() + 10
+    while bridge.status().busy and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+
+@needs_luajit
 def test_a_bridge_that_dies_mid_request_is_reported_gone(tmp_path):
     proc = start_bridge(tmp_path)
     with pytest.raises(bridge.BridgeError):
@@ -860,15 +878,15 @@ def test_busy_heartbeat_keeps_the_old_layout_and_ends_with_the_pid(live_bridge):
 
 
 @needs_luajit
-def test_a_request_that_waited_its_turn_still_gets_its_full_timeout(live_bridge):
+def test_a_request_that_waited_its_turn_still_gets_at_least_half_its_timeout(live_bridge):
     import threading
     first = {}
     t = threading.Thread(target=lambda: first.setdefault(
-        "r", bridge.exec_lua('os.execute("sleep 3") return 1', timeout=20)))
+        "r", bridge.exec_lua('os.execute("sleep 1.5") return 1', timeout=20)))
     t.start()
     time.sleep(0.3)
-    # Waits ~3 s for its turn, then needs 2 s: more than what is left of its 4 s.
-    r = bridge.exec_lua('os.execute("sleep 2") return 2', timeout=4)
+    # Waits ~1.2 s for its turn (at most half of its 4.5 s), then has the rest (>= 2.25 s) to run.
+    r = bridge.exec_lua('os.execute("sleep 2") return 2', timeout=4.5)
     t.join()
     assert r.result == 2 and first["r"].result == 1
 

@@ -195,7 +195,7 @@ Local Whisper transcription, preview rendering, scene/quality analysis on long r
 - **Claude Code**: set `MCP_TOOL_TIMEOUT=300000` (milliseconds; default `60000`) and optionally `MCP_TIMEOUT=30000` in your shell or under `"env"` in `~/.claude/settings.json`.
 - **Gemini CLI** (`~/.gemini/settings.json`): set `"timeout": 300000` (milliseconds) inside `"mcpServers.resolve-pilot"`.
 - **Antigravity** (`mcp_config.json`): set `"timeoutSeconds": 300` (default `180` s per tool call, `300` s to connect; `-1` disables timeouts).
-- **Clients without a per-server timeout key** (such as VS Code `.vscode/mcp.json`, Cursor, Windsurf, Claude Desktop, and Grok CLI): `transcribe_audio`, `scan_folder(transcribe=true)`, and `render_preview` run long jobs in the background — pass a shorter `wait_seconds` (e.g. `25`–`30`) so each call returns `status: "running"` before the client's 60 s cutoff, then call again with the same arguments to collect the result.
+- **Clients without a per-server timeout key** (such as VS Code `.vscode/mcp.json`, Cursor, Windsurf, Claude Desktop, and Grok CLI): long tools answer within about 45 s by default. `transcribe_audio`, `scan_folder(transcribe=true)`, `render_preview`, `detect_scenes`, `scene_frames`, `detect_beats`, `analyze_quality`, `plan_from_scenes`, and `add_quality_markers` keep working in the background and return `status: "running"` with a `job_id`; call again with the same arguments to collect the result (finished ffmpeg analyses are cached per file; `refresh=true` runs them again). `render_status` polls at most 45 s per call. Pass a shorter `wait_seconds` (e.g. `25`–`30`) if your client cuts off earlier.
 
 ## Live control in Resolve Free (one click per session)
 
