@@ -15,6 +15,7 @@ import ctypes.util
 import platform
 
 _UTF8 = 0x08000100
+_POINT = 1                     # kAXValueCGPointType
 _SIZE = 2                      # kAXValueCGSizeType
 NO_VALUE = (-25212, -25205)    # no value, attribute not supported: an answer, not a failure
 INVALID = -25202               # the element is gone (window closed, app quit)
@@ -34,6 +35,10 @@ class AXError(Exception):
 
 class _Range(ctypes.Structure):
     _fields_ = [("location", ctypes.c_long), ("length", ctypes.c_long)]
+
+
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 
 
 class _Size(ctypes.Structure):
@@ -60,6 +65,7 @@ class _Api:
         self.perform = fn(ax, "AXUIElementPerformAction", err, ref, ref)
         self.element_type = fn(ax, "AXUIElementGetTypeID", ctypes.c_ulong)
         self.value_type = fn(ax, "AXValueGetTypeID", ctypes.c_ulong)
+        self.value_new = fn(ax, "AXValueCreate", ref, ctypes.c_uint32, ctypes.c_void_p)
         self.value_get = fn(ax, "AXValueGetValue", ctypes.c_bool, ref, ctypes.c_uint32, ctypes.c_void_p)
         self.retain = fn(cf, "CFRetain", ref, ref)
         self.release = fn(cf, "CFRelease", None, ref)
@@ -103,6 +109,20 @@ class _Api:
         self.string_bytes(string, _Range(0, length), _UTF8, ord("?"), False, buffer, size,
                           ctypes.byref(used))
         return buffer.raw[:used.value].decode("utf-8", "replace")
+
+    def point_value(self, x: float, y: float) -> int:
+        point = _Point(float(x), float(y))
+        made = self.value_new(_POINT, ctypes.byref(point))
+        if not made:
+            raise AXError(0, "point could not be handed to macOS")
+        return made
+
+    def size_value(self, width: float, height: float) -> int:
+        size = _Size(float(width), float(height))
+        made = self.value_new(_SIZE, ctypes.byref(size))
+        if not made:
+            raise AXError(0, "size could not be handed to macOS")
+        return made
 
 
 _api: _Api | None = None
@@ -161,10 +181,17 @@ class Element:
             raise AXError(code, attribute)
         return _python(api, out.value, owned=True)
 
-    def set(self, attribute: str, value: str | bool) -> None:
+    def set(self, attribute: str, value: str | bool | tuple[float, float]) -> None:
         api = self._api
         if isinstance(value, bool):
             code = api.set(self._ref, api.name(attribute), api.true if value else api.false)
+        elif isinstance(value, tuple):
+            a, b = value
+            made = api.point_value(a, b) if attribute == "AXPosition" else api.size_value(a, b)
+            try:
+                code = api.set(self._ref, api.name(attribute), made)
+            finally:
+                api.release(made)
         else:
             made = api.string(value)
             try:
@@ -196,6 +223,9 @@ def _python(api: _Api, ref: int, owned: bool):
             return [_python(api, api.array_item(ref, i), owned=False)
                     for i in range(api.array_count(ref))]
         if kind == api.value_type():
+            point = _Point()
+            if api.value_get(ref, _POINT, ctypes.byref(point)):
+                return (point.x, point.y)
             size = _Size()
             if api.value_get(ref, _SIZE, ctypes.byref(size)):
                 return (size.width, size.height)

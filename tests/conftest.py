@@ -41,6 +41,7 @@ def isolated_home(tmp_path, monkeypatch):
     # otherwise put their Lua into the real one.
     monkeypatch.setattr(console.ax, "available", lambda: False)
     monkeypatch.setattr(console, "_quiet", console._Quiet())
+    monkeypatch.setattr(console, "_window", console._Window())
     return home
 
 

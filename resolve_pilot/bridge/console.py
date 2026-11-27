@@ -53,6 +53,14 @@ OFF_VALUES = ("0", "off", "false", "no")
 FRONT_VALUE = "front"          # RESOLVE_PILOT_CONSOLE=front: always bring Resolve forward
 HOLD_ENV = "RESOLVE_PILOT_CONSOLE_HOLD"
 HOLD_DEFAULT_SECONDS = 4.0
+WINDOW_ENV = "RESOLVE_PILOT_CONSOLE_WINDOW"
+WINDOW_HIDE = "hide"
+WINDOW_KEEP = "keep"
+WINDOW_IDLE_SECONDS = 6.0
+_PARKED_SIZE = (66.0, 25.0)
+_PARKED_POS = (100000.0, 100000.0)
+_DEFAULT_POS = (1400.0, 449.0)
+_DEFAULT_SIZE = (640.0, 508.0)
 _HOLD_MAX_SECONDS = 60.0
 _STATUS_RECHECK_SECONDS = 10.0
 _lock = threading.Lock()
@@ -136,7 +144,7 @@ on run
 			if msg contains "assistive access" or n is -25211 or n is -1743 then error msg number n
 			set state to "UNSTEADY"
 		end try
-		if state is "SENT" or state starts with "READY" then exit repeat
+		if state starts with "SENT" or state starts with "READY" then exit repeat
 		delay 0.2
 	end repeat
 	return state
@@ -163,7 +171,13 @@ on attempt(theText)
 	end repeat
 	tell application "System Events" to tell process "Resolve"
 		if steady < 3 then return "NOTFRONT"
-		if (my consoleWindow()) is 0 then
+		set wasState to linefeed & "CLOSED"
+		set w0 to my consoleWindow()
+		if w0 is not 0 then
+			set p0 to position of window w0
+			set s0 to size of window w0
+			set wasState to linefeed & "OPEN " & (item 1 of p0) & "," & (item 2 of p0) & " " & (item 1 of s0) & "," & (item 2 of s0)
+		else
 			click menu item "Console" of menu 1 of menu bar item "Workspace" of menu bar 1
 			repeat 30 times
 				delay 0.1
@@ -186,9 +200,9 @@ on attempt(theText)
 		end if
 		if __OWN_KEY__ then
 			key code 36
-			return "SENT"
+			return "SENT" & wasState
 		end if
-		return "READY " & (unix id as text)
+		return "READY " & (unix id as text) & wasState
 	end tell
 end attempt
 '''
@@ -221,6 +235,31 @@ on run
 end run
 '''
 
+_CLOSE = _FIND + '''
+on run
+	tell application "System Events" to tell process "Resolve"
+		if not frontmost then return "NOTFRONT"
+		set w to my consoleWindow()
+		if w is 0 then return "OK"
+		click (first button of window w whose subrole is "AXCloseButton")
+		return "OK"
+	end tell
+end run
+'''
+
+_RESTORE = _FIND + '''
+on run
+	tell application "System Events" to tell process "Resolve"
+		if not frontmost then return "NOTFRONT"
+		set w to my consoleWindow()
+		if w is 0 then return "NOCONSOLE"
+		__POS__
+		__SIZE__
+		return "OK"
+	end tell
+end run
+'''
+
 _NO_PERMISSION = ("assistive access", "-25211")
 _NO_AUTOMATION = ("-1743", "not authorised to send apple events", "not authorized to send apple events")
 
@@ -234,6 +273,31 @@ def _no_automation(error: str) -> bool:
     return any(mark in low for mark in _NO_AUTOMATION)
 
 
+@dataclass
+class _WindowState:
+    open: bool
+    position: tuple[float, float] | None = None
+    size: tuple[float, float] | None = None
+    minimized: bool = False
+
+
+def _note_was_state(meta: str) -> None:
+    line = meta.strip()
+    if line == "CLOSED":
+        _window.note(False)
+    elif line.startswith("OPEN "):
+        parts = line[5:].split()
+        if len(parts) == 2 and "," in parts[0] and "," in parts[1]:
+            try:
+                px, py = (float(v) for v in parts[0].split(",", 1))
+                sw, sh = (float(v) for v in parts[1].split(",", 1))
+                _window.note(True, (px, py), (sw, sh), False)
+                return
+            except ValueError:
+                pass
+        _window.note(True)
+
+
 def _type(text: str, own_key: bool = False) -> str:
     """Put `text` into the Console's input and press Return: SENT, or why not
     (NOTFRONT, NOCONSOLE, NOFOCUS). Return is pressed for Resolve's process alone;
@@ -241,13 +305,20 @@ def _type(text: str, own_key: bool = False) -> str:
     def script(press: bool) -> str:
         return (_TYPE.replace("__TEXT__", applescript._as_quoted(text))
                 .replace("__OWN_KEY__", "true" if press else "false"))
-    state = applescript.osascript(script(own_key), timeout=30.0, on_stdin=True)
+    raw = applescript.osascript(script(own_key), timeout=30.0, on_stdin=True)
+    state, _, meta = raw.partition("\n")
+    if meta:
+        _note_was_state(meta)
     if not state.startswith("READY"):
         return state
     pid = state[5:].strip()
     if pid.isdigit() and keys.press_return(int(pid)):
         return "SENT"
-    return applescript.osascript(script(True), timeout=30.0, on_stdin=True)
+    raw2 = applescript.osascript(script(True), timeout=30.0, on_stdin=True)
+    state2, _, meta2 = raw2.partition("\n")
+    if meta2:
+        _note_was_state(meta2)
+    return state2
 
 
 @dataclass
@@ -282,6 +353,29 @@ def _wipe(rid: str) -> None:
         pass   # Resolve is busy or gone; there is nothing more to do from here
 
 
+def _close_window() -> bool:
+    try:
+        return applescript.osascript(_CLOSE, timeout=10.0) == "OK"
+    except UIAutomationError:
+        return False
+
+
+def _restore_window(state: _WindowState) -> bool:
+    pos_cmd = (
+        f"set position of window w to {{{int(round(state.position[0]))}, {int(round(state.position[1]))}}}"
+        if state.position is not None else ""
+    )
+    size_cmd = (
+        f"set size of window w to {{{int(round(state.size[0]))}, {int(round(state.size[1]))}}}"
+        if state.size is not None else ""
+    )
+    script = _RESTORE.replace("__POS__", pos_cmd).replace("__SIZE__", size_cmd)
+    try:
+        return applescript.osascript(script, timeout=10.0) == "OK"
+    except UIAutomationError:
+        return False
+
+
 def _frontmost() -> str | None:
     return applescript.frontmost_bundle_id()
 
@@ -312,6 +406,21 @@ def hold_seconds() -> float:
     return min(max(value, 0.0), _HOLD_MAX_SECONDS)
 
 
+def _hide_window() -> bool:
+    """Whether a Console the server opened is hidden again after idle (default: hide)."""
+    return os.environ.get(WINDOW_ENV, "").strip().lower() != WINDOW_KEEP
+
+
+def window_idle_seconds() -> float:
+    """How long an opened or moved Console waits for the next request before settling."""
+    raw = os.environ.get(HOLD_ENV, "").strip()
+    return hold_seconds() if raw else WINDOW_IDLE_SECONDS
+
+
+def _is_parked(size: tuple[float, float] | None) -> bool:
+    return size is not None and size[0] <= 80.0 and size[1] <= 35.0
+
+
 class _Front:
     """The app that was in front before Resolve had to come forward, and when it gets its
     place back.
@@ -340,8 +449,10 @@ class _Front:
                 self._timer = None
             return owed
 
-    def begin(self) -> None:
+    def begin(self) -> bool:
+        had_timer = self._timer is not None
         self._back, self._forward = self.take(), False
+        return had_timer
 
     def forward(self) -> None:
         """Resolve is about to be brought forward: whose place does it take?"""
@@ -350,20 +461,24 @@ class _Front:
         if now and now != RESOLVE_BUNDLE_ID:
             self._back = now   # also when another app was owed: the user is here now
 
-    def end(self) -> None:
-        """The request is over: give the front back, now or after the hold."""
+    def end(self) -> bool:
+        """The request is over: give the front back, now or after the hold. Returns True
+        when a hold timer was started so Resolve stays in front until `_due`."""
         back, self._back = self._back, None
         if not back:
-            return
+            return False
         if not _quiet.ready():
             hold = hold_seconds()
             if hold > 0:
                 self.owe(back, hold)
-                return
+                return True
+            if _window._needs_settle():
+                _window.apply_locked()
         # Given back at once. An app owed from an earlier request only gets the front if
         # Resolve still has it: otherwise the user went somewhere else, and stays there.
         if self._forward or _frontmost() == RESOLVE_BUNDLE_ID:
             _activate(back)
+        return False
 
     def owe(self, app: str, hold: float) -> None:
         """`app` gets the front back in `hold` seconds unless another request comes first."""
@@ -382,6 +497,8 @@ class _Front:
                 return
             try:
                 with file_lock(bridge_dir() / "console.lock", 0.0):
+                    if _window._needs_settle():
+                        _window.apply_locked()
                     # In another app by now: the user went there, and stays there.
                     if _frontmost() == RESOLVE_BUNDLE_ID:
                         _activate(app)
@@ -438,6 +555,8 @@ class _Quiet:
         self.keys = True                    # Return for one process has been arriving
         self._lost = 0
         self._timeout_set = False
+        self._opened_pos: tuple[float, float] | None = None
+        self._opened_size: tuple[float, float] | None = None
 
     def enabled(self) -> bool:
         return (os.environ.get("RESOLVE_PILOT_CONSOLE", "").strip().lower() != FRONT_VALUE
@@ -450,16 +569,21 @@ class _Quiet:
     def forget(self) -> None:
         self.pid, self.found = None, None
 
-    def open_window(self) -> bool:
-        """Open Workspace > Console through Accessibility (when System Events is blocked)."""
+    def open_window(self, park: bool = False) -> bool:
+        """Open Workspace > Console through Accessibility. When `park` is True, shrink and
+        park it at the display corner right away and return focus to the previous app."""
         if not self.enabled():
             return False
         pid = _resolve_pid()
         if not pid:
             return False
         try:
-            if self._console():
+            found = self._console()
+            if found:
+                if park:
+                    self.park_window()
                 return True
+            prev_front = _frontmost()
             app = ax.application(pid)
             bar = app.get("AXMenuBar")
             for bar_item in (bar.get("AXChildren") or []) if isinstance(bar, ax.Element) else []:
@@ -474,13 +598,139 @@ class _Quiet:
                         item.perform("AXPress")
                         deadline = time.monotonic() + 3.0
                         while time.monotonic() < deadline:
-                            time.sleep(0.1)
-                            if self._console():
+                            time.sleep(0.01)
+                            found = self._console()
+                            if found:
+                                w = found[0]
+                                pos = w.get("AXPosition")
+                                sz = w.get("AXSize")
+                                if self._opened_pos is None and isinstance(pos, tuple) and not _is_parked(sz):
+                                    self._opened_pos = pos
+                                if self._opened_size is None and isinstance(sz, tuple) and not _is_parked(sz):
+                                    self._opened_size = sz
+                                if park:
+                                    self.park_window()
+                                elif self._opened_size is not None and sz != self._opened_size:
+                                    try:
+                                        w.set("AXSize", self._opened_size)
+                                    except ax.AXError:
+                                        pass
+                                if (prev_front and prev_front != RESOLVE_BUNDLE_ID
+                                        and _frontmost() == RESOLVE_BUNDLE_ID):
+                                    _activate(prev_front)
                                 return True
                         return False
         except ax.AXError:
             self.forget()
         return False
+
+    def park_window(self) -> bool:
+        """Shrink and park a server-opened Console window at the bottom-right display corner."""
+        if not self.enabled():
+            return False
+        try:
+            found = self._console()
+            if not found:
+                return False
+            window = found[0]
+            sz = window.get("AXSize")
+            pos = window.get("AXPosition")
+            if self._opened_pos is None and isinstance(pos, tuple) and not _is_parked(sz):
+                self._opened_pos = pos
+            if self._opened_size is None and isinstance(sz, tuple) and not _is_parked(sz):
+                self._opened_size = sz
+            if not _is_parked(sz):
+                window.set("AXSize", _PARKED_SIZE)
+            window.set("AXPosition", _PARKED_POS)
+            return True
+        except ax.AXError:
+            self.forget()
+            return False
+
+    def state(self) -> _WindowState | None:
+        """Current Console window state via Accessibility, or None when it cannot be read."""
+        if not self.enabled() or not _resolve_pid():
+            return None
+        try:
+            found = self._console()
+            if not found:
+                return _WindowState(False)
+            window = found[0]
+            pos = window.get("AXPosition")
+            size = window.get("AXSize")
+            minimized = bool(window.get("AXMinimized"))
+            return _WindowState(
+                True,
+                pos if isinstance(pos, tuple) else None,
+                size if isinstance(size, tuple) else None,
+                minimized,
+            )
+        except ax.AXError:
+            self.forget()
+            return None
+
+    def close_window(self) -> bool:
+        """Restore geometry if parked and close the Console through its Accessibility close button."""
+        if not self.enabled():
+            return False
+        try:
+            found = self._console()
+            if not found:
+                self.forget()
+                return True
+            window = found[0]
+            sz = window.get("AXSize")
+            if _is_parked(sz) or (self._opened_size is not None and sz != self._opened_size):
+                try:
+                    window.set("AXPosition", self._opened_pos or _DEFAULT_POS)
+                    window.set("AXSize", self._opened_size or _DEFAULT_SIZE)
+                except ax.AXError:
+                     pass
+            button = window.get("AXCloseButton")
+            if not isinstance(button, ax.Element):
+                for child in window.get("AXChildren") or []:
+                    if isinstance(child, ax.Element) and child.get("AXSubrole") == "AXCloseButton":
+                        button = child
+                        break
+            if not isinstance(button, ax.Element):
+                return False
+            button.perform("AXPress")
+            self.forget()
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                if self._console() is None:
+                    break
+                self.forget()
+                time.sleep(0.01)
+            self.forget()
+            return True
+        except ax.AXError:
+            self.forget()
+            return False
+
+    def restore_window(self, state: _WindowState) -> bool:
+        """Put a user-opened Console window back to `state` without closing it."""
+        if not self.enabled():
+            return False
+        try:
+            found = self._console()
+            if not found:
+                if not self.open_window():
+                    return False
+                found = self._console()
+                if not found:
+                    return False
+            window = found[0]
+            if state.position is not None and window.get("AXPosition") != state.position:
+                window.set("AXPosition", state.position)
+            if state.size is not None and window.get("AXSize") != state.size:
+                window.set("AXSize", state.size)
+            if state.minimized and window.get("AXMinimized") is not True:
+                window.set("AXMinimized", True)
+            return True
+        except ax.AXError:
+            self.forget()
+            return False
 
     def _console(self):
         """(window, input, output), looked up again when what was kept no longer answers.
@@ -530,7 +780,7 @@ class _Quiet:
             entry.set("AXValue", text)
             if entry.get("AXValue") != text:
                 raise ax.AXError(0, "the input did not take the text")
-            if entry.get("AXFocused") is not True:
+            if window.get("AXMinimized") is True or entry.get("AXFocused") is not True:
                 window.perform("AXRaise")
                 entry.set("AXFocused", True)
                 deadline = time.monotonic() + _FOCUS_SECONDS
@@ -592,11 +842,179 @@ class _Quiet:
             self.keys = False
 
 
+class _Window:
+    """The Console window's state before the server touched it, and keeping it out of sight.
+
+    When the server itself opens Workspace > Console, it shrinks and parks the floating
+    panel at the display corner right away and keeps it parked across bursts so later
+    requests never have to reopen it or bring Resolve forward; on server exit (or on the
+    System Events fallback path after idle) it closes the Console again. When the user
+    already had the Console open before the server touched it, it is never parked or
+    closed, and its position, size and minimized state are restored if a burst changed
+    them. RESOLVE_PILOT_CONSOLE_WINDOW=keep leaves the window untouched."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._snapshot: _WindowState | None = None
+        self._timer: threading.Timer | None = None
+        self._until: float = 0.0
+
+    def cancel_timer(self) -> None:
+        with self._guard:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def server_opened(self) -> bool:
+        return self._snapshot is None or not self._snapshot.open
+
+    def begin(self, continuing: bool = False) -> None:
+        had_timer = self._timer is not None or continuing
+        self.cancel_timer()
+        if not _hide_window():
+            self._snapshot = None
+            self._until = 0.0
+        elif (self._snapshot is not None and self._snapshot.open
+              and not had_timer and time.monotonic() >= self._until):
+            self._snapshot = None
+
+    def before_touch(self) -> None:
+        if not _hide_window() or self._snapshot is not None:
+            return
+        st = _quiet.state()
+        if st is not None:
+            if st.open and _is_parked(st.size):
+                self._snapshot = _WindowState(False)
+            else:
+                self._snapshot = st
+
+    def note(
+        self,
+        was_open: bool,
+        position: tuple[float, float] | None = None,
+        size: tuple[float, float] | None = None,
+        minimized: bool = False,
+    ) -> None:
+        if not _hide_window() or self._snapshot is not None:
+            return
+        if was_open and _is_parked(size):
+            self._snapshot = _WindowState(False)
+        else:
+            self._snapshot = _WindowState(was_open, position, size, minimized)
+
+    def _needs_settle(self) -> bool:
+        snap = self._snapshot
+        if snap is None or not _hide_window():
+            return False
+        cur = _quiet.state()
+        if not snap.open:
+            if cur is None:
+                return True     # System Events path: close after hold while Resolve is in front
+            return cur.open and not _is_parked(cur.size)
+        if cur is None:
+            return False
+        if not cur.open:
+            return True
+        if snap.position is not None and cur.position is not None and cur.position != snap.position:
+            return True
+        if snap.size is not None and cur.size is not None and cur.size != snap.size:
+            return True
+        if snap.minimized != cur.minimized:
+            return True
+        return False
+
+    def end(self, front_holding: bool = False) -> None:
+        if not _hide_window():
+            self._snapshot = None
+            self._until = 0.0
+            return
+        idle = window_idle_seconds()
+        if not self._needs_settle():
+            if self._snapshot is not None and self._snapshot.open and idle > 0:
+                self._until = time.monotonic() + idle
+            elif self._snapshot is not None and not self._snapshot.open:
+                cur = _quiet.state()
+                if cur is not None and not cur.open:
+                    self._snapshot = None
+                self._until = 0.0
+            else:
+                self._snapshot = None
+                self._until = 0.0
+            return
+        if front_holding:
+            return
+        if idle <= 0:
+            self.apply_locked()
+            return
+        self.owe(idle)
+
+    def owe(self, delay: float) -> None:
+        with self._guard:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = _Timer(delay, self._due)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def apply_locked(self, closing_exit: bool = False) -> None:
+        self.cancel_timer()
+        snap = self._snapshot
+        if snap is None or not _hide_window():
+            self._snapshot = None
+            self._until = 0.0
+            return
+        if not snap.open:
+            if closing_exit:
+                if not _quiet.close_window():
+                    _close_window()
+                self._snapshot = None
+            elif not _quiet.park_window():
+                _close_window()
+                self._snapshot = None
+        else:
+            if not _quiet.restore_window(snap):
+                _restore_window(snap)
+            self._snapshot = None
+        self._until = 0.0
+
+    def _due(self) -> None:
+        if not _lock.acquire(blocking=False):
+            return
+        try:
+            with self._guard:
+                self._timer = None
+            if self._snapshot is None or not _hide_window():
+                self._snapshot = None
+                return
+            try:
+                with file_lock(bridge_dir() / "console.lock", 0.0):
+                    self.apply_locked()
+            except LockTimeout:
+                self.owe(max(window_idle_seconds(), 1.0))
+            except (UIAutomationError, OSError):
+                self._snapshot = None
+        finally:
+            _lock.release()
+
+    def settle(self) -> None:
+        self.cancel_timer()
+        if self._snapshot is None or not _hide_window():
+            self._snapshot = None
+            return
+        try:
+            with file_lock(bridge_dir() / "console.lock", 0.0):
+                self.apply_locked(closing_exit=True)
+        except (LockTimeout, UIAutomationError, OSError):
+            self._snapshot = None
+
+
 _quiet = _Quiet()
 _front = _Front()
+_window = _Window()
 
 
 def _settle_at_exit() -> None:
+    _window.settle()
     _front.settle()
 
 
@@ -732,6 +1150,10 @@ def _press(text: str, own_key: bool = False) -> bool:
                 "is still running. Wait, then check get_resolve_state.")
         time.sleep(0.2)
     _front.forward()
+    if not own_key and _quiet.enabled():
+        park = _hide_window() and _window.server_opened()
+        if _quiet.open_window(park=park) and _quiet.type(text) is True:
+            return False
     try:
         state = _type(text, own_key)
     except UIAutomationError as e:
@@ -740,7 +1162,8 @@ def _press(text: str, own_key: bool = False) -> bool:
                                      + permission_hint("Accessibility")) from None
         if _no_automation(str(e)) and _quiet.enabled():
             _activate(RESOLVE_BUNDLE_ID)
-            if _quiet.open_window() and _quiet.type(text) is True:
+            park = _hide_window() and _window.server_opened()
+            if _quiet.open_window(park=park) and _quiet.type(text) is True:
                 return False
             raise ConsoleError(_TYPE_ERRORS["NOAUTOMATION"]) from None
         if "timed out" in str(e):
@@ -748,6 +1171,8 @@ def _press(text: str, own_key: bool = False) -> bool:
         raise ConsoleError(f"Resolve's Console could not be typed into: {e}") from None
     if state != "SENT":
         raise ConsoleError(_TYPE_ERRORS.get(state, f"Resolve's Console could not be typed into ({state})."))
+    if _hide_window() and _window.server_opened():
+        _quiet.park_window()
     return False
 
 
@@ -828,11 +1253,13 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
     start = time.monotonic()
     if not _lock.acquire(timeout=timeout):
         raise BridgeBusy("Another request from this session is still running; retry shortly.")
-    _front.begin()   # takes over what the request before this one still owes
+    continuing = _front.begin()   # takes over what the request before this one still owes
+    _window.begin(continuing=continuing)
     try:
         try:
             # One typist at a time, also across resolve-pilot sessions on this machine.
             with file_lock(bridge_dir() / "console.lock", timeout):
+                _window.before_touch()
                 rid = uuid.uuid4().hex[:12]
                 text = _ask(rid, code, timeout)
         except LockTimeout:
@@ -841,7 +1268,8 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
             ) from None
     finally:
         try:
-            _front.end()
+            holding = _front.end()
+            _window.end(front_holding=holding)
         finally:
             _lock.release()
     try:
