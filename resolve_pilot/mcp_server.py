@@ -2393,6 +2393,9 @@ def run_lua(
     The escape hatch for anything the dedicated tools don't cover. It can change or delete
     anything in the project, so read state first, keep scripts small, and confirm
     destructive steps with the user. See get_workflow_guide('live-control') for the API.
+
+    A script that fails to run is a tool error. A script that runs and returns a table
+    comes back in `result`, including a table whose own `ok` is false.
     """
     if (code is None) == (snippet is None):
         raise ValueError("Pass exactly one of code or snippet.")
@@ -2402,7 +2405,10 @@ def run_lua(
         cs = console.status()
         raise bridge.BridgeNotRunning(bridge.status().detail + (
             f" Resolve's Console cannot be used either: {cs.detail}" if cs.automatic else ""))
-    out = {"channel": channel, **control.exec_live(channel, lua, timeout_seconds).to_dict()}
+    result = control.exec_live(channel, lua, timeout_seconds)
+    if not result.ok:
+        raise ToolError(result.error or "Lua failed inside Resolve.")
+    out = {"channel": channel, **result.to_dict()}
     hints = traps.hints_for_lua(lua) if code is not None else []
     if hints:
         out["known_traps"] = hints
