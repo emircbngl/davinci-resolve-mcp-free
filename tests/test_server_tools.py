@@ -111,6 +111,19 @@ def test_studio_only_ui_failures_get_a_studio_hint():
 
     assert "Studio" in mcp_server._ui_call(studio_only)["hint"]
     assert "Accessibility" in mcp_server._ui_call(no_permission)["hint"]
+    for code in ("-25211", "-1719"):
+        denied = mcp_server._ui_call(lambda code=code: (_ for _ in ()).throw(
+            UIAutomationError(f"osascript failed (exit 1): {code}")))
+        assert "Accessibility" in denied["hint"]
+
+
+def test_ui_errors_that_are_not_permissions_have_no_hint():
+    from resolve_pilot.ui_automation.applescript import UIAutomationError
+
+    for message in ("Unknown key 'nope'", "menu item not found: Timeline > AI Tools"):
+        out = mcp_server._ui_call(lambda message=message: (_ for _ in ()).throw(
+            UIAutomationError(message)))
+        assert out == {"ok": False, "error": message}
 
 
 def test_version_compare_for_the_21_1_note():
