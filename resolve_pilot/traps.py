@@ -211,11 +211,11 @@ TRAPS: tuple[Trap, ...] = (
     ),
     Trap(
         id="claude-desktop-python-app-permissions",
-        title="Under Claude Desktop, Python.app is the app that needs macOS permissions",
-        symptom='Screenshots or UI automation stay blocked after "allow Claude" in System '
-                "Settings.",
-        cause="Claude Desktop starts MCP servers through a disclaimer helper that makes the "
-              "Python interpreter responsible for its own privacy permissions.",
+        title="Python.app may be the app that needs macOS permissions",
+        symptom="Screenshots or UI automation stay blocked after allowing the host app in "
+                "System Settings.",
+        cause="Some MCP hosts start servers through a helper that makes the Python "
+              "interpreter responsible for its own privacy permissions.",
         handling="Permission hints name the app macOS actually checks (often Python.app).",
         source="measured",
         measured_on="macOS with Claude Desktop",

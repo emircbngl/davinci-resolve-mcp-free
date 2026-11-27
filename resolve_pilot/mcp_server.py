@@ -39,10 +39,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
@@ -102,7 +103,8 @@ or as a backup (drt) before large edits.
 
 Seeing: grab_frames (frames at given times), scene_frames (one frame per scene) and read_video \
 (speech next to the matching frames) return images you can look at; layout="grid" packs them \
-into one cheaper contact sheet. analyze_quality finds silence, black, frozen and loud/quiet \
+into one cheaper contact sheet. Pass keep_files=true to keep those images on disk and get their \
+paths in `files`. analyze_quality finds silence, black, frozen and loud/quiet \
 stretches. timeline_frames shows the current timeline as Resolve renders it (grades, LUTs, \
 titles, transitions) on any OS; use it to verify edits. On macOS screenshot_resolve shows \
 Resolve's own window.
@@ -224,6 +226,83 @@ def _inspector_properties_schema(description: str) -> dict[str, Any]:
     return out
 
 
+def _annotation_allows_none(annotation: Any) -> bool:
+    """True when a tool parameter's annotation accepts JSON null."""
+    if annotation is Any:
+        return True
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        return any(_annotation_allows_none(arg) for arg in get_args(annotation))
+    if origin is Annotated:
+        args = get_args(annotation)
+        return bool(args) and _annotation_allows_none(args[0])
+    return annotation is type(None)
+
+
+def _null_as_omitted_keys(model: Any) -> set[str]:
+    """Optional fields whose type rejects null, named as the client sends them."""
+    fields = getattr(model, "model_fields", None) or {}
+    keys: set[str] = set()
+    for name, field in fields.items():
+        if field.is_required() or _annotation_allows_none(field.annotation):
+            continue
+        keys.add(name)
+        for alias in (getattr(field, "alias", None), getattr(field, "validation_alias", None)):
+            if isinstance(alias, str):
+                keys.add(alias)
+    return keys
+
+
+def _without_null_optionals(arguments: dict[str, Any], drop: set[str]) -> dict[str, Any]:
+    return {
+        key: value for key, value in arguments.items()
+        if not (key in drop and value is None)
+    }
+
+
+def _accept_explicit_null(meta: Any) -> None:
+    """Let an unused optional arrive as null. The published schema stays plain.
+
+    Portable schemas drop ``null`` from ``X | None`` and from fields that only
+    have a default, so a strict client never sees a null type. Models still
+    send ``null``. A field annotated to take None keeps it. Any other optional
+    treats null as "leave the key out" and uses its default. Required fields
+    still fail validation.
+
+    mcp 2.x checks arguments in ``validate_arguments``. mcp 1.x checks them in
+    ``pre_parse_json`` and has no ``validate_arguments``, so both are covered.
+    """
+    model = getattr(meta, "arg_model", None)
+    if model is None:
+        return
+    drop = _null_as_omitted_keys(model)
+    pre_parse = getattr(meta, "pre_parse_json", None)
+    if drop and callable(pre_parse):
+        def pre_parse_json(data: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(data, dict):
+                data = _without_null_optionals(data, drop)
+            return pre_parse(data)
+        object.__setattr__(meta, "pre_parse_json", pre_parse_json)
+
+    validate = getattr(meta, "validate_arguments", None)
+    if callable(validate):
+        if not drop:
+            return
+
+        def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(arguments, dict):
+                arguments = _without_null_optionals(arguments, drop)
+            return validate(arguments)
+        object.__setattr__(meta, "validate_arguments", validate_arguments)
+        return
+
+    # mcp 1.x has no validate_arguments. The tool call uses pre_parse_json.
+    def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        parsed = meta.pre_parse_json(arguments)
+        return model.model_validate(parsed).model_dump_one_level()
+    object.__setattr__(meta, "validate_arguments", validate_arguments)
+
+
 def _compact_registered(name: str) -> None:
     """Publish a portable schema. Validation still uses the pydantic model.
 
@@ -233,7 +312,8 @@ def _compact_registered(name: str) -> None:
     """
     try:
         registered = mcp._tool_manager.get_tool(name)
-    except Exception:
+    except Exception as exc:
+        print(f"resolve-pilot: schema compaction failed for {name}: {exc}", file=sys.stderr)
         return
     if registered is None:
         return
@@ -248,6 +328,7 @@ def _compact_registered(name: str) -> None:
         schema["properties"]["properties"] = _inspector_properties_schema(description)
     registered.parameters = schema
     registered.description = inspect.cleandoc(registered.description or "")
+    _accept_explicit_null(getattr(registered, "fn_metadata", None))
 
 
 # Every tool registered through @tool, in order: name -> (function, annotations).
@@ -944,25 +1025,53 @@ FrameWidth = Annotated[int, Field(ge=64, le=1920, description=(
 Layout = Annotated[Literal["separate", "grid"], Field(description=(
     "separate: one image per frame with its own label. grid: one contact sheet "
     "(cheaper; cells read left to right, top to bottom)."))]
+KeepFiles = Annotated[bool, Field(description=(
+    "Also keep the images on disk and list their paths in `files`. "
+    "Default false: the images are in the result and the temporary files are deleted."))]
+
+
+def _persist_frames(paths: list[Path], tool: str) -> list[str]:
+    """Copy images out of a temp directory into the server's frames folder."""
+    dest = state_dir("frames") / f"{tool}-{uuid.uuid4().hex[:12]}"
+    dest.mkdir(parents=True, exist_ok=True)
+    kept: list[str] = []
+    for path in paths:
+        target = dest / path.name
+        if target.exists():
+            target = dest / f"{path.stem}-{len(kept)}{path.suffix}"
+        shutil.copy2(path, target)
+        kept.append(str(target))
+    return kept
+
+
+def _remember_frames(header: dict[str, Any], paths: list[Path], tool: str, keep_files: bool) -> None:
+    """Record saved paths when the caller asked to keep the images."""
+    if not keep_files:
+        return
+    header["files"] = _persist_frames(paths, tool) if paths else []
 
 
 def _frames_result(header: dict[str, Any], frames: list, labels: list[str], layout: str,
-                   folder: Path) -> CallToolResult:
+                   folder: Path, keep_files: bool = False, tool: str = "frames") -> CallToolResult:
     """Header + labelled frames, separately or as one contact sheet."""
     header["returned"] = len(frames)
     if not frames:
         header["ok"] = False
         header["hint"] = "No frame could be extracted; see `dropped` for each timestamp's reason."
+        _remember_frames(header, [], tool, keep_files)
         return _content(header)
     if layout == "grid":
         sheet = folder / "contact_sheet.jpg"
         cols, rows = frame_grab.contact_sheet(frames, sheet)
         header["grid"] = {"cols": cols, "rows": rows}
         order = "; ".join(f"cell {i + 1}: {label}" for i, label in enumerate(labels))
+        _remember_frames(header, [sheet], tool, keep_files)
         return _content(header, f"Contact sheet {cols}x{rows}, reading order - {order}", sheet)
+    paths = [Path(frame.path) for frame in frames]
+    _remember_frames(header, paths, tool, keep_files)
     items: list[Any] = []
-    for frame, label in zip(frames, labels):
-        items.extend([label, Path(frame.path)])
+    for label, path in zip(labels, paths):
+        items.extend([label, path])
     return _content(header, *items)
 
 
@@ -973,6 +1082,7 @@ def grab_frames(
     layout: Layout = "separate",
     width: FrameWidth = 480,
     max_frames: Annotated[int, Field(ge=1, le=48, description="Extra timestamps are reported in `dropped`.")] = 12,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Look at a video: return the frames at the given times as images.
 
@@ -985,7 +1095,7 @@ def grab_frames(
         header = {"ok": True, "path": str(Path(path).expanduser().resolve()), "layout": layout,
                   "requested": len(at_seconds), "dropped": dropped}
         labels = [f"t={f.pts_seconds:.2f}s" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "grab_frames")
 
 
 @tool(READ, title="Scene frames")
@@ -1000,6 +1110,7 @@ def scene_frames(
         "Sample this long after each cut (capped at the scene's middle), past transitions."))] = 0.4,
     wait_seconds: JobWait = 45.0,
     refresh: bool = False,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See what is in a video: detect its scenes and return one representative frame per scene.
 
@@ -1031,7 +1142,7 @@ def scene_frames(
         }
         labels = [f"scene {shown[f.index]}: {starts[shown[f.index]]:.2f}-{ends[shown[f.index]]:.2f}s "
                   f"(frame at {f.pts_seconds:.2f}s)" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "scene_frames")
 
 
 QualityKind = Literal["silence", "black", "freeze", "loud", "quiet"]
@@ -1170,6 +1281,7 @@ def read_video(
     layout: Layout = "separate",
     max_chars_per_label: Annotated[int, Field(ge=40, le=4000)] = 400,
     wait_seconds: Annotated[float, Field(ge=0, le=600, description="As in transcribe_audio.")] = 45.0,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Watch and listen at once: what is said, next to what is on screen while it is said.
 
@@ -1225,15 +1337,20 @@ def read_video(
         ]
         header["grouped"] = len(groups) < len(segs)
         if layout == "grid" or not frames:
-            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder)
+            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder,
+                                  keep_files, "read_video")
         by_index = {f.index: f for f in frames}
         items: list[Any] = []
+        kept_paths: list[Path] = []
         for i, label in enumerate(labels):
             if i in by_index:
-                items.extend([label, Path(by_index[i].path)])
+                path = Path(by_index[i].path)
+                items.extend([label, path])
+                kept_paths.append(path)
             else:
                 items.append(f"{label} (no frame: {_dropped_reason(dropped, i)})")
         header["returned"] = len(frames)
+        _remember_frames(header, kept_paths, "read_video", keep_files)
         return _content(header, *items)
 
 
@@ -2520,6 +2637,9 @@ def run_lua(
     The escape hatch for anything the dedicated tools don't cover. It can change or delete
     anything in the project, so read state first, keep scripts small, and confirm
     destructive steps with the user. See get_workflow_guide('live-control') for the API.
+
+    A script that fails to run is a tool error. A script that runs and returns a table
+    comes back in `result`, including a table whose own `ok` is false.
     """
     if (code is None) == (snippet is None):
         raise ValueError("Pass exactly one of code or snippet.")
@@ -2529,7 +2649,10 @@ def run_lua(
         cs = console.status()
         raise bridge.BridgeNotRunning(bridge.status().detail + (
             f" Resolve's Console cannot be used either: {cs.detail}" if cs.automatic else ""))
-    out = {"channel": channel, **control.exec_live(channel, lua, timeout_seconds).to_dict()}
+    result = control.exec_live(channel, lua, timeout_seconds)
+    if not result.ok:
+        raise ToolError(result.error or "Lua failed inside Resolve.")
+    out = {"channel": channel, **result.to_dict()}
     hints = traps.hints_for_lua(lua) if code is not None else []
     if hints:
         out["known_traps"] = hints
@@ -2573,9 +2696,13 @@ def _ui_call(fn, *args) -> dict[str, Any]:
         return {"ok": False, "error": str(e),
                 "hint": "This needs DaVinci Resolve Studio. Tell the user, or do it another way."}
     except UIAutomationError as e:
-        from resolve_pilot.ui_automation.permissions import permission_hint
-        return {"ok": False, "error": str(e),
-                "hint": "If this is a permission error: " + permission_hint("Accessibility")}
+        msg = str(e)
+        out: dict[str, Any] = {"ok": False, "error": msg}
+        # TCC denial only. A missing menu or a bad key is not an Accessibility problem.
+        if any(token in msg for token in ("assistive access", "-25211", "-1719")):
+            from resolve_pilot.ui_automation.permissions import permission_hint
+            out["hint"] = "If this is a permission error: " + permission_hint("Accessibility")
+        return out
     if not isinstance(out, dict):
         return {"ok": True}
     if out.get("ok") is False and "Studio" in str(out.get("error", "")):
@@ -2907,6 +3034,7 @@ def timeline_frames(
     layout: Layout = "separate",
     width: FrameWidth = 640,
     channel: Channel = "auto",
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See the edit the way Resolve renders it: grades, LUTs, titles, effects, transitions.
 
@@ -2958,7 +3086,7 @@ def timeline_frames(
             header["note"] = ("Resolve wrote the very same picture for these pairs of positions "
                               "(indexes). That is right where the picture stands still; if it should "
                               "differ, Resolve had not drawn the new frame yet: ask for them again.")
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "timeline_frames")
 
 
 RENDER_STATUS_MAX_WAIT = 45.0   # per call, inside the 60 s tool timeout many MCP clients use
@@ -2991,6 +3119,7 @@ def screenshot_resolve(
     width: Annotated[int, Field(ge=320, le=3840, description="Downscale to this pixel width (never upscaled).")] = 1280,
     focus_first: Annotated[bool, Field(description=(
         "Bring Resolve to the front if none of its windows is on screen."))] = True,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See Resolve's UI: capture its main window as an image. macOS only.
 
@@ -3048,6 +3177,7 @@ def screenshot_resolve(
             # Screen points per returned pixel: x_screen = bounds.X + x_image * this.
             "points_per_pixel": round(float(bounds.get("Width", 0)) / returned[0], 4),
         }
+        _remember_frames(header, [final], "screenshot_resolve", keep_files)
         return _content(header, f"Resolve window '{window['name']}' ({returned[0]}x{returned[1]})", final)
 
 
@@ -3202,10 +3332,12 @@ def _state_snapshot(timeout: float = STATE_TIMEOUT_SECONDS) -> dict[str, Any]:
         channel = control.choose_channel("auto")
         if channel == "manual":
             return {**not_connected, "channel": "manual", "bridge": bridge.status().detail}
-        if channel == "console":   # reading a resource must not bring Resolve to the front
+        # A resource read must not bring Resolve to the front. A quiet Console read
+        # does not, so query once that path is ready; otherwise leave Resolve alone.
+        if channel == "console" and not console._quiet.ready():
             return {"connected": True, "channel": "console",
-                    "next_steps": ["Call get_resolve_state: on this channel every read brings "
-                                   "Resolve to the front, so it is only done when asked for."]}
+                    "next_steps": ["Call get_resolve_state: a quiet Console read is not ready "
+                                   "yet, so this resource does not query Resolve."]}
         args = dict(include_clips=False, track_type="video", track_index=1, include_markers=False)
         out = control.perform(lua_lib.snippet_get_state(**args),
                               lambda: _studio().resolve_state(**args), channel, timeout=timeout)
