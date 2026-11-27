@@ -111,6 +111,19 @@ def test_studio_only_ui_failures_get_a_studio_hint():
 
     assert "Studio" in mcp_server._ui_call(studio_only)["hint"]
     assert "Accessibility" in mcp_server._ui_call(no_permission)["hint"]
+    for code in ("-25211", "-1719"):
+        denied = mcp_server._ui_call(lambda code=code: (_ for _ in ()).throw(
+            UIAutomationError(f"osascript failed (exit 1): {code}")))
+        assert "Accessibility" in denied["hint"]
+
+
+def test_ui_errors_that_are_not_permissions_have_no_hint():
+    from resolve_pilot.ui_automation.applescript import UIAutomationError
+
+    for message in ("Unknown key 'nope'", "menu item not found: Timeline > AI Tools"):
+        out = mcp_server._ui_call(lambda message=message: (_ for _ in ()).throw(
+            UIAutomationError(message)))
+        assert out == {"ok": False, "error": message}
 
 
 def test_version_compare_for_the_21_1_note():
@@ -221,6 +234,66 @@ def test_optional_parameters_are_advertised_as_their_plain_type():
     assert SetOp.model_validate({"op": "set", "audio_bed": None}).audio_bed is None
     # The function itself still takes None for an omitted parameter.
     assert mcp_server.get_workflow_guide(name=None)["guides"]
+
+
+def test_run_lua_that_fails_to_run_is_a_tool_error(monkeypatch):
+    from resolve_pilot.bridge.client import BridgeResult
+
+    monkeypatch.setattr(mcp_server.control, "choose_channel", lambda *args, **kwargs: "bridge")
+
+    def failed(*args, **kwargs):
+        return BridgeResult(ok=False, result=None, error="Lua syntax error near 'end'",
+                            output="", elapsed_seconds=0.01)
+
+    monkeypatch.setattr(mcp_server.control, "exec_live", failed)
+    with pytest.raises(mcp_server.ToolError, match="Lua syntax error"):
+        mcp_server.run_lua(code="return (")
+
+    def ran(*args, **kwargs):
+        return BridgeResult(ok=True, result={"ok": False, "error": "no project"},
+                            output="", elapsed_seconds=0.01, error=None)
+
+    monkeypatch.setattr(mcp_server.control, "exec_live", ran)
+    out = mcp_server.run_lua(code="return {ok = false}")
+    assert out["ok"] is True and out["result"]["ok"] is False
+
+
+def test_explicit_null_on_an_optional_uses_the_default():
+    """Clients send null for unused optionals. The advertised type stays plain.
+
+    A field typed ``X | None`` keeps None. A field with a real default treats
+    null as omission. A required field still rejects null.
+    """
+    import json
+
+    listed = {t.name: t.model_dump(by_alias=True)["inputSchema"]
+              for t in asyncio.run(mcp_server.mcp.list_tools())}
+    replace = listed["add_subtitles"]["properties"]["replace"]
+    assert replace["type"] == "boolean"
+    assert "null" not in json.dumps(replace)
+    assert "anyOf" not in replace
+
+    subs = mcp_server.mcp._tool_manager.get_tool("add_subtitles").fn_metadata
+    # mcp 1.x validates through pre_parse_json. mcp 2.x validate_arguments does too.
+    cleaned = subs.pre_parse_json({
+        "srt_path": "/tmp/a.srt", "replace": None, "max_lines": None, "channel": None,
+    })
+    assert cleaned["srt_path"] == "/tmp/a.srt"
+    assert "replace" not in cleaned and "max_lines" not in cleaned and "channel" not in cleaned
+    omitted = subs.validate_arguments({"srt_path": "/tmp/a.srt"})
+    explicit = subs.validate_arguments({
+        "srt_path": "/tmp/a.srt", "replace": None, "max_lines": None, "channel": None,
+    })
+    assert omitted["replace"] is False and explicit["replace"] is False
+    assert explicit["max_lines"] == 2 and explicit["channel"] == "auto"
+
+    guide = mcp_server.mcp._tool_manager.get_tool("get_workflow_guide").fn_metadata
+    assert guide.validate_arguments({})["name"] is None
+    assert guide.validate_arguments({"name": None})["name"] is None
+
+    with pytest.raises(ValidationError):
+        mcp_server.mcp._tool_manager.get_tool("get_plan").fn_metadata.validate_arguments(
+            {"plan_id": None})
 
 
 def test_advertised_schemas_carry_no_generated_titles():

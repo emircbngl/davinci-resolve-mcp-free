@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,30 @@ def test_status_without_bridge_explains_how_to_start():
 def test_exec_without_bridge_raises_not_running():
     with pytest.raises(bridge.BridgeNotRunning):
         bridge.exec_lua("return 1")
+
+
+def _shell_quote(tmp_path: Path, sep: str, raw: str) -> str:
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    match = re.search(r"local function shell_quote\(s\)\n.*?\nend", text, re.S)
+    assert match, "bridge.lua has no shell_quote"
+    # luajit -e treats the next argument as a script path, so the chunk is a file.
+    script = tmp_path / "shell_quote.lua"
+    script.write_text(match.group(0) + "\nSEP = arg[1]\nio.write(shell_quote(arg[2]))", encoding="utf-8")
+    done = subprocess.run([LUAJIT, str(script), sep, raw], capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+def test_bridge_quotes_its_folder_and_does_not_name_a_client(tmp_path):
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    assert "talk to Claude" not in text
+    assert "your MCP agent" in text
+    doc = Path("resolve_pilot/mcp_server.py").read_text(encoding="utf-8").split('"""', 2)[1]
+    assert "Claude" not in doc
+    assert _shell_quote(tmp_path, "/", "/tmp/bridge") == "'/tmp/bridge'"
+    assert _shell_quote(tmp_path, "/", "/tmp/o'brien") == "'/tmp/o'\\''brien'"
+    assert _shell_quote(tmp_path, "/", "/tmp/$(touch pwned)") == "'/tmp/$(touch pwned)'"
+    assert _shell_quote(tmp_path, "\\", 'C:\\a%b"c') == '"C:\\a%%b""c"'
+    assert "shell_quote(DIR)" in text
 
 
 def test_render_script_bakes_in_folder_and_escapes_it(tmp_path):
@@ -457,6 +482,49 @@ def test_add_subtitles_lands_captions_at_srt_times(live_bridge, tmp_path):
     assert refused["ok"] is False and "already has 2 captions" in refused["error"]
     again = mcp_server.add_subtitles(srt_path=str(srt), replace=True)
     assert again["removed"] == 2 and again["cue_count"] == 2 and again["imported"] is False
+
+
+@needs_luajit
+def test_replace_does_not_append_when_captions_stay(live_bridge, tmp_path):
+    from resolve_pilot import mcp_server
+    srt = tmp_path / "a.srt"
+    srt.write_text(_SRT, encoding="utf-8")
+    assert mcp_server.add_subtitles(srt_path=str(srt))["cue_count"] == 2
+    bridge.exec_lua("mock.project:GetCurrentTimeline().DeleteClips = function() return false end")
+    out = mcp_server.add_subtitles(srt_path=str(srt), replace=True)
+    left = bridge.exec_lua("return #(rp.timeline():GetItemListInTrack('subtitle', 1) or {})").result
+    assert out["ok"] is False and "could not be cleared" in out["error"]
+    assert left == 2
+
+
+@needs_luajit
+def test_render_all_timelines_does_not_queue_a_refused_setup(live_bridge):
+    bad_preset = bridge.exec_lua(lua.snippet_render_all_timelines(preset="Nope")).result
+    assert bad_preset["ok"] is False and bad_preset["queued"] == 0
+    assert "preset" in bad_preset["failed"][0]["error"].lower()
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = function() return false end")
+    bad_settings = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert bad_settings["ok"] is False and bad_settings["queued"] == 0
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = nil")
+    good = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert good["ok"] is True and good["queued"] == 1 and good["failed"] == []
+    assert bridge.exec_lua("return mock.project.rendering == true").result is True
+
+
+@needs_luajit
+def test_dump_project_info_reports_no_open_project(live_bridge):
+    bridge.exec_lua(
+        "resolve.GetProjectManager = function() return { GetCurrentProject = function() return nil end } end"
+    )
+    result = bridge.exec_lua(lua.snippet_dump_project_info())
+    assert result.ok is True
+    assert result.result["ok"] is False and "project" in result.result["error"].lower()
 
 
 @needs_luajit

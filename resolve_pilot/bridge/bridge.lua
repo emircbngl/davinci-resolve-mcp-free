@@ -549,9 +549,17 @@ end
 remove(REQ)
 remove(RESP)
 remove(STOP)
+local function shell_quote(s)
+  s = tostring(s)
+  if SEP == "/" then
+    return "'" .. s:gsub("'", "'\\''") .. "'"
+  end
+  return '"' .. s:gsub('"', '""'):gsub('%%', '%%%%') .. '"'
+end
+
 if not heartbeat() then
   -- The MCP server creates the folder; this only helps when it was deleted since.
-  if os_execute then os_execute((SEP == "/" and 'mkdir -p "' or 'mkdir "') .. DIR .. '"') end
+  if os_execute then os_execute((SEP == "/" and "mkdir -p " or "mkdir ") .. shell_quote(DIR)) end
   if not heartbeat() then
     log("[bridge] ERROR: cannot write to " .. DIR)
     log("[bridge] Make sure the folder is writable, or point RESOLVE_PILOT_BRIDGE_DIR at another " ..
@@ -566,7 +574,7 @@ if not (resolve and type(resolve.GetProjectManager) == "function") then
   log("[bridge] WARNING: no working 'resolve' object here. Open a project first, then start the bridge " ..
     "from Resolve's Console or Workspace > Scripts.")
 end
-log(format("[bridge] Leave Resolve open and talk to Claude. Stops after %d min without requests.",
+log(format("[bridge] Leave Resolve open and talk to your MCP agent. Stops after %d min without requests.",
   floor(IDLE_LIMIT / 60)))
 
 -- The bridge runs in a process of its own (fuscript), which outlives Resolve: after Resolve

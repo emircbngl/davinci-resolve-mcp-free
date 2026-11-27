@@ -181,3 +181,13 @@ def test_server_instructions_do_not_name_a_client():
     assert "claude" not in mcp_server.INSTRUCTIONS.lower()
     assert "claude" not in json.dumps(mcp_server._PLATFORM_NOTES).lower()
     assert "RESOLVE_PILOT_TOOLSET" in mcp_server.INSTRUCTIONS
+
+
+def test_schema_compaction_failures_are_logged(capsys, monkeypatch):
+    def boom(name):
+        raise RuntimeError("manager broke")
+
+    monkeypatch.setattr(mcp_server.mcp._tool_manager, "get_tool", boom)
+    mcp_server._compact_registered("grab_frames")
+    err = capsys.readouterr().err
+    assert "grab_frames" in err and "manager broke" in err
