@@ -3122,10 +3122,12 @@ def _state_snapshot(timeout: float = STATE_TIMEOUT_SECONDS) -> dict[str, Any]:
         channel = control.choose_channel("auto")
         if channel == "manual":
             return {**not_connected, "channel": "manual", "bridge": bridge.status().detail}
-        if channel == "console":   # reading a resource must not bring Resolve to the front
+        # A resource read must not bring Resolve to the front. A quiet Console read
+        # does not, so query once that path is ready; otherwise leave Resolve alone.
+        if channel == "console" and not console._quiet.ready():
             return {"connected": True, "channel": "console",
-                    "next_steps": ["Call get_resolve_state: on this channel every read brings "
-                                   "Resolve to the front, so it is only done when asked for."]}
+                    "next_steps": ["Call get_resolve_state: a quiet Console read is not ready "
+                                   "yet, so this resource does not query Resolve."]}
         args = dict(include_clips=False, track_type="video", track_index=1, include_markers=False)
         out = control.perform(lua_lib.snippet_get_state(**args),
                               lambda: _studio().resolve_state(**args), channel, timeout=timeout)
