@@ -290,7 +290,8 @@ def _compact_registered(name: str) -> None:
     """
     try:
         registered = mcp._tool_manager.get_tool(name)
-    except Exception:
+    except Exception as exc:
+        print(f"resolve-pilot: schema compaction failed for {name}: {exc}", file=sys.stderr)
         return
     if registered is None:
         return
@@ -2489,9 +2490,13 @@ def _ui_call(fn, *args) -> dict[str, Any]:
         return {"ok": False, "error": str(e),
                 "hint": "This needs DaVinci Resolve Studio. Tell the user, or do it another way."}
     except UIAutomationError as e:
-        from resolve_pilot.ui_automation.permissions import permission_hint
-        return {"ok": False, "error": str(e),
-                "hint": "If this is a permission error: " + permission_hint("Accessibility")}
+        msg = str(e)
+        out: dict[str, Any] = {"ok": False, "error": msg}
+        # TCC denial only. A missing menu or a bad key is not an Accessibility problem.
+        if any(token in msg for token in ("assistive access", "-25211", "-1719")):
+            from resolve_pilot.ui_automation.permissions import permission_hint
+            out["hint"] = "If this is a permission error: " + permission_hint("Accessibility")
+        return out
     if not isinstance(out, dict):
         return {"ok": True}
     if out.get("ok") is False and "Studio" in str(out.get("error", "")):
