@@ -36,6 +36,10 @@ def find_resolve_windows() -> tuple[list[dict], list[dict]]:
     quartz = _quartz()
     if quartz is None:
         return [], []
+    from resolve_pilot.ui_automation.applescript import resolve_pid
+    pid = resolve_pid(fallback_pgrep=False)
+    if pid is None:
+        return [], []
     try:
         windows = quartz.CGWindowListCopyWindowInfo(
             quartz.kCGWindowListOptionAll, quartz.kCGNullWindowID
@@ -47,7 +51,7 @@ def find_resolve_windows() -> tuple[list[dict], list[dict]]:
     for window in windows:
         if window.get(quartz.kCGWindowLayer, 0) != 0:
             continue
-        if "Resolve" not in str(window.get(quartz.kCGWindowOwnerName, "")):
+        if window.get(quartz.kCGWindowOwnerPID) != pid:
             continue
         bounds = window.get(quartz.kCGWindowBounds, {})
         width = float(bounds.get("Width", 0))
