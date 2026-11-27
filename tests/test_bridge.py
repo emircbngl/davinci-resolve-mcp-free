@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,30 @@ def test_status_without_bridge_explains_how_to_start():
 def test_exec_without_bridge_raises_not_running():
     with pytest.raises(bridge.BridgeNotRunning):
         bridge.exec_lua("return 1")
+
+
+def _shell_quote(tmp_path: Path, sep: str, raw: str) -> str:
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    match = re.search(r"local function shell_quote\(s\)\n.*?\nend", text, re.S)
+    assert match, "bridge.lua has no shell_quote"
+    # luajit -e treats the next argument as a script path, so the chunk is a file.
+    script = tmp_path / "shell_quote.lua"
+    script.write_text(match.group(0) + "\nSEP = arg[1]\nio.write(shell_quote(arg[2]))", encoding="utf-8")
+    done = subprocess.run([LUAJIT, str(script), sep, raw], capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+def test_bridge_quotes_its_folder_and_does_not_name_a_client(tmp_path):
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    assert "talk to Claude" not in text
+    assert "your MCP agent" in text
+    doc = Path("resolve_pilot/mcp_server.py").read_text(encoding="utf-8").split('"""', 2)[1]
+    assert "Claude" not in doc
+    assert _shell_quote(tmp_path, "/", "/tmp/bridge") == "'/tmp/bridge'"
+    assert _shell_quote(tmp_path, "/", "/tmp/o'brien") == "'/tmp/o'\\''brien'"
+    assert _shell_quote(tmp_path, "/", "/tmp/$(touch pwned)") == "'/tmp/$(touch pwned)'"
+    assert _shell_quote(tmp_path, "\\", 'C:\\a%b"c') == '"C:\\a%%b""c"'
+    assert "shell_quote(DIR)" in text
 
 
 def test_render_script_bakes_in_folder_and_escapes_it(tmp_path):
