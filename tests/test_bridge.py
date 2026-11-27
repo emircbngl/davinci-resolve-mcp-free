@@ -460,6 +460,49 @@ def test_add_subtitles_lands_captions_at_srt_times(live_bridge, tmp_path):
 
 
 @needs_luajit
+def test_replace_does_not_append_when_captions_stay(live_bridge, tmp_path):
+    from resolve_pilot import mcp_server
+    srt = tmp_path / "a.srt"
+    srt.write_text(_SRT, encoding="utf-8")
+    assert mcp_server.add_subtitles(srt_path=str(srt))["cue_count"] == 2
+    bridge.exec_lua("mock.project:GetCurrentTimeline().DeleteClips = function() return false end")
+    out = mcp_server.add_subtitles(srt_path=str(srt), replace=True)
+    left = bridge.exec_lua("return #(rp.timeline():GetItemListInTrack('subtitle', 1) or {})").result
+    assert out["ok"] is False and "could not be cleared" in out["error"]
+    assert left == 2
+
+
+@needs_luajit
+def test_render_all_timelines_does_not_queue_a_refused_setup(live_bridge):
+    bad_preset = bridge.exec_lua(lua.snippet_render_all_timelines(preset="Nope")).result
+    assert bad_preset["ok"] is False and bad_preset["queued"] == 0
+    assert "preset" in bad_preset["failed"][0]["error"].lower()
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = function() return false end")
+    bad_settings = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert bad_settings["ok"] is False and bad_settings["queued"] == 0
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = nil")
+    good = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert good["ok"] is True and good["queued"] == 1 and good["failed"] == []
+    assert bridge.exec_lua("return mock.project.rendering == true").result is True
+
+
+@needs_luajit
+def test_dump_project_info_reports_no_open_project(live_bridge):
+    bridge.exec_lua(
+        "resolve.GetProjectManager = function() return { GetCurrentProject = function() return nil end } end"
+    )
+    result = bridge.exec_lua(lua.snippet_dump_project_info())
+    assert result.ok is True
+    assert result.result["ok"] is False and "project" in result.result["error"].lower()
+
+
+@needs_luajit
 def test_mock_crashes_like_resolve_on_ranged_subtitle_append(live_bridge, tmp_path):
     # Guards the guard: the mock reproduces the crash, so a snippet that passes a range
     # for a subtitle item fails the tests instead of crashing a user's Resolve.

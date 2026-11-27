@@ -223,6 +223,28 @@ def test_optional_parameters_are_advertised_as_their_plain_type():
     assert mcp_server.get_workflow_guide(name=None)["guides"]
 
 
+def test_run_lua_that_fails_to_run_is_a_tool_error(monkeypatch):
+    from resolve_pilot.bridge.client import BridgeResult
+
+    monkeypatch.setattr(mcp_server.control, "choose_channel", lambda *args, **kwargs: "bridge")
+
+    def failed(*args, **kwargs):
+        return BridgeResult(ok=False, result=None, error="Lua syntax error near 'end'",
+                            output="", elapsed_seconds=0.01)
+
+    monkeypatch.setattr(mcp_server.control, "exec_live", failed)
+    with pytest.raises(mcp_server.ToolError, match="Lua syntax error"):
+        mcp_server.run_lua(code="return (")
+
+    def ran(*args, **kwargs):
+        return BridgeResult(ok=True, result={"ok": False, "error": "no project"},
+                            output="", elapsed_seconds=0.01, error=None)
+
+    monkeypatch.setattr(mcp_server.control, "exec_live", ran)
+    out = mcp_server.run_lua(code="return {ok = false}")
+    assert out["ok"] is True and out["result"]["ok"] is False
+
+
 def test_explicit_null_on_an_optional_uses_the_default():
     """Clients send null for unused optionals. The advertised type stays plain.
 

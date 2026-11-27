@@ -357,9 +357,15 @@ if #existing > 0 then
   local before = #existing
   local page = resolve:GetCurrentPage()
   if page ~= "edit" then resolve:OpenPage("edit") end
-  timeline:DeleteClips(existing, false)
+  local deleted_ok = timeline:DeleteClips(existing, false)
   if page and page ~= "edit" then resolve:OpenPage(page) end
-  removed = before - #(timeline:GetItemListInTrack("subtitle", 1) or {{}})
+  local left = timeline:GetItemListInTrack("subtitle", 1) or {{}}
+  removed = before - #left
+  if #left > 0 then
+    return {{ok = false, error = "Subtitle track 1 could not be cleared (DeleteClips returned " ..
+      tostring(deleted_ok) .. "); " .. #left .. " captions are still there. Nothing was added.",
+      removed = removed, timeline = timeline:GetName()}}
+  end
 end
 -- Subtitles are appended at the PLAYHEAD (measured on 20.3), so park it on the first
 -- frame and put it back afterwards. Only mediaPoolItem: adding startFrame/endFrame/
@@ -1735,19 +1741,26 @@ def snippet_render_all_timelines(preset: str = "H.264 Master", out_dir: str = "~
     """Queue every timeline in the project for render with the given preset, then start."""
     out_dir = os.path.expanduser(out_dir)
     return f"""-- resolve-pilot: render_all_timelines
-{_PROJECT_PREAMBLE}local n_tl = project:GetTimelineCount()
-local queued = 0
+{_PROJECT_PREAMBLE}local preset = {to_lua(preset)}
+local n_tl = project:GetTimelineCount()
+local queued, failed = 0, {{}}
 for i = 1, n_tl do
   local tl = project:GetTimelineByIndex(i)
   project:SetCurrentTimeline(tl)
-  project:LoadRenderPreset({to_lua(preset)})
-  project:SetRenderSettings({{TargetDir = {to_lua(out_dir)}, CustomName = tl:GetName()}})
-  local jid = project:AddRenderJob()
-  if jid then queued = queued + 1 end
+  local name = tl:GetName()
+  if not project:LoadRenderPreset(preset) then
+    failed[#failed + 1] = {{timeline = name, error = "Unknown render preset: " .. tostring(preset)}}
+  elseif not project:SetRenderSettings({{TargetDir = {to_lua(out_dir)}, CustomName = name}}) then
+    failed[#failed + 1] = {{timeline = name, error = "Resolve refused these render settings."}}
+  else
+    local jid = project:AddRenderJob()
+    if jid then queued = queued + 1
+    else failed[#failed + 1] = {{timeline = name, error = "AddRenderJob failed."}} end
+  end
 end
 print(string.format("[resolve-pilot] Queued %d render jobs.", queued))
-project:StartRendering()
-return {{ok = true, queued = queued}}
+if queued > 0 then project:StartRendering() end
+return {{ok = queued > 0 and #failed == 0, queued = queued, failed = failed}}
 """
 
 
@@ -1757,7 +1770,10 @@ def snippet_dump_project_info() -> str:
     return """-- resolve-pilot: dump_project_info
 local pm = resolve:GetProjectManager()
 local p = pm:GetCurrentProject()
-if not p then print("[resolve-pilot] No project open."); return end
+if not p then
+  print("[resolve-pilot] No project open.")
+  return {ok = false, error = "No project open."}
+end
 print("Project: " .. p:GetName())
 print("Timeline count: " .. p:GetTimelineCount())
 print("FPS: " .. tostring(p:GetSetting("timelineFrameRate")))
