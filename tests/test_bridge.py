@@ -603,6 +603,61 @@ def test_grade_clips_sets_cdl_copies_grades_and_reports_no_visible_change(live_b
 
 
 @needs_luajit
+def test_grade_clips_verify_and_studio_stills_switch_off_deliver_page(live_bridge, tmp_path, monkeypatch):
+    from tests.conftest import FFMPEG
+    if not FFMPEG:
+        pytest.skip("ffmpeg not installed")
+    from pathlib import Path
+    from resolve_pilot import mcp_server
+    from resolve_pilot.studio_api import actions
+
+    png = tmp_path / "s.png"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "color=gray:s=16x16",
+                    "-frames:v", "1", "-y", str(png)], check=True)
+    bridge.exec_lua(f"mock.png_path = {lua.lua_string(str(png))}; resolve.page = 'deliver'; mock.project.still_pages = {{}}")
+    out = mcp_server.grade_clips(indices=[0], slope=[1.1, 1, 0.9], verify=True)
+    assert out["ok"] and out["clips"][0]["visible_change"] is False
+    seen = bridge.exec_lua("return {mock.project.still_pages, resolve.page}").result
+    assert seen == [["edit", "edit"], "deliver"]
+
+    class _FakeResolve:
+        page = "deliver"
+
+        def GetCurrentPage(self):
+            return self.page
+
+        def OpenPage(self, p):
+            self.page = p
+            return True
+
+    class _FakeTimeline:
+        def GetName(self): return "Main"
+        def GetSetting(self, k): return "24" if k == "timelineFrameRate" else "0"
+        def GetStartFrame(self): return 0
+        def GetEndFrame(self): return 48
+        def GetCurrentTimecode(self): return "00:00:00:00"
+        def SetCurrentTimecode(self, tc): return True
+
+    fake_resolve = _FakeResolve()
+    fake_tl = _FakeTimeline()
+
+    class _FakeProject:
+        def GetSetting(self, k): return "24"
+        def ExportCurrentFrameAsStill(self, p):
+            if fake_resolve.page == "deliver":
+                return False
+            Path(p).write_bytes(png.read_bytes())
+            return True
+
+    monkeypatch.setattr(actions, "get_resolve", lambda: fake_resolve)
+    monkeypatch.setattr(actions, "_current_project", lambda: _FakeProject())
+    monkeypatch.setattr(actions, "_current_timeline", lambda: fake_tl)
+    st = actions.export_timeline_stills([{"seconds": 0.5}], str(tmp_path))
+    assert st["stills"][0]["ok"] is True
+    assert fake_resolve.page == "deliver"
+
+
+@needs_luajit
 @pytest.mark.parametrize("live_bridge", [None, "21.1"], indirect=True)
 def test_vertical_version_and_custom_render(live_bridge):
     from resolve_pilot import mcp_server
