@@ -382,18 +382,43 @@ def _platform_supports_ui() -> bool:
 # Session
 # ────────────────────────────────────────────────────────────────────────────
 
+_ACCESSIBILITY_ERRORS = ("assistive access", "-25211", "-1719")
+_AUTOMATION_ERRORS = ("-1743", "not authorised to send apple events", "not authorized to send apple events")
+_last_running_error: str | None = None
+
+
+def _tcc_permission_message(error: str) -> str | None:
+    low = error.lower()
+    if any(mark in low for mark in _ACCESSIBILITY_ERRORS):
+        from resolve_pilot.ui_automation.permissions import permission_hint
+        return "this server may not click in other apps: " + permission_hint("Accessibility")
+    if any(mark in low for mark in _AUTOMATION_ERRORS):
+        from resolve_pilot.ui_automation.permissions import responsible_app
+        return (
+            f"macOS denied Apple Events (-1743). Allow '{responsible_app()}' to control "
+            "System Events (and DaVinci Resolve) in System Settings > Privacy & Security > Automation."
+        )
+    return None
+
+
 def _resolve_running() -> bool | None:
+    global _last_running_error
+    _last_running_error = None
     try:
         sysname = platform.system()
         if sysname == "Darwin":
             from resolve_pilot.ui_automation import is_resolve_running
             return is_resolve_running()
         if sysname == "Windows":
-            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
-                                 capture_output=True, text=True, timeout=5).stdout
-            return "Resolve.exe" in out
-        return subprocess.run(["pgrep", "-x", "resolve"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
+            proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
+                                  capture_output=True, text=True, timeout=5, check=True)
+            return "Resolve.exe" in proc.stdout
+        proc = subprocess.run(["pgrep", "-x", "resolve"], capture_output=True, text=True, timeout=5)
+        if proc.returncode in (0, 1):
+            return proc.returncode == 0
+        raise RuntimeError(proc.stderr.strip() or f"pgrep exited with {proc.returncode}")
+    except Exception as e:
+        _last_running_error = str(e)
         return None
 
 
@@ -484,14 +509,16 @@ def resolve_pilot_status() -> dict[str, Any]:
                           "pip install -e '.[transcribe]' on Apple Silicon, otherwise "
                           "pip install -e '.[transcribe-cpu]'.")
 
-    return {
+    running = _resolve_running()
+    running_err = _last_running_error if running is None else None
+    result: dict[str, Any] = {
         "version": __version__,
         "platform": platform.system(),
         "arch": platform.machine(),
         "python": sys.version.split()[0],
         "mcp_sdk": sdk,
         "ffmpeg": has_ffmpeg,
-        "resolve_running": _resolve_running(),
+        "resolve_running": running,
         "resolve_version": resolve_version,
         "channel": channel,
         "studio_api": {"available": studio_ok, "detail": studio_detail},
@@ -510,6 +537,9 @@ def resolve_pilot_status() -> dict[str, Any]:
         },
         "next_steps": next_steps,
     }
+    if running_err:
+        result["resolve_running_error"] = _tcc_permission_message(running_err) or running_err
+    return result
 
 
 @tool(READ, title="Workflow guides")
@@ -637,7 +667,17 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
             time.sleep(1.0)
         return True
 
-    if not _resolve_running():
+    running = _resolve_running()
+    if running is None:
+        raw_err = _last_running_error or "process check returned no answer"
+        why = _tcc_permission_message(raw_err) or raw_err
+        out["error"] = f"Could not check whether DaVinci Resolve is running: {why}"
+        out["left_for_user"] = [
+            f"Could not check whether DaVinci Resolve is running ({why}). "
+            f"Open DaVinci Resolve if needed, then: {_CLICK_IT}"
+        ]
+        return out
+    if not running:
         try:
             out["resolve_started"] = _launch_resolve()
         except (OSError, subprocess.SubprocessError) as e:
@@ -647,10 +687,23 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
             out["left_for_user"] = ["Start DaVinci Resolve (it was not found where it is usually "
                                     "installed), then call setup_bridge(action='start') again."]
             return out
-        if not wait_for(lambda: bool(_resolve_running())):
-            out["left_for_user"] = ["Resolve was started but is not up yet. Call "
-                                    "setup_bridge(action='start') again in a moment."]
-            return out
+        while True:
+            cur = _resolve_running()
+            if cur is True:
+                break
+            if cur is None:
+                raw_err = _last_running_error or "process check returned no answer"
+                why = _tcc_permission_message(raw_err) or raw_err
+                out["error"] = f"Could not check whether DaVinci Resolve is running: {why}"
+                out["left_for_user"] = [
+                    f"Resolve was started, but checking whether it is up failed ({why}). {_CLICK_IT}"
+                ]
+                return out
+            if time.monotonic() >= deadline:
+                out["left_for_user"] = ["Resolve was started but is not up yet. Call "
+                                        "setup_bridge(action='start') again in a moment."]
+                return out
+            time.sleep(1.0)
     can_start, note = _bridge_on_this_resolve(*_resolve_app())
     if note:
         out["resolve_note"] = note
@@ -662,21 +715,20 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
         return out
     from resolve_pilot.ui_automation import menu_pick as click_menu
     from resolve_pilot.ui_automation.applescript import UIAutomationError
-    from resolve_pilot.ui_automation.permissions import permission_hint
-    clicked, error = False, ""
+    clicked, error, tcc_reason = False, "", None
     while not clicked:   # the menu is there only once Resolve has finished loading
         try:
             click_menu(_BRIDGE_MENU)
             clicked = True
         except UIAutomationError as e:
             error = str(e)
-            if "assistive access" in error or time.monotonic() >= deadline:
+            tcc_reason = _tcc_permission_message(error)
+            if tcc_reason is not None or time.monotonic() >= deadline:
                 break    # no permission: trying again changes nothing
             time.sleep(2.0)
     out["menu_clicked"] = clicked
     if not clicked:
-        why = ("this server may not click in other apps: " + permission_hint("Accessibility")
-               if "assistive access" in error else f"the click failed ({error})")
+        why = tcc_reason if tcc_reason is not None else f"the click failed ({error})"
         out["left_for_user"] = [f"{_CLICK_IT} It could not be clicked for you because {why}"]
         return out
     out["bridge_running"] = wait_for(lambda: bridge.status().running)

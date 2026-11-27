@@ -13,6 +13,8 @@ from resolve_pilot.ui_automation import applescript
 class World:
     """A machine as the server sees it. Time only passes when the server sleeps."""
 
+    _real_resolve_running = staticmethod(mcp_server._resolve_running)
+
     def __init__(self, monkeypatch, tmp_path):
         self.now = 0.0
         self.resolve_up_at: float | None = None      # when a started Resolve shows up as running
@@ -35,7 +37,8 @@ class World:
         m.setattr(mcp_server, "_launch_resolve", self.launch)
         m.setattr(mcp_server, "_resolve_app", lambda: (self.version, self.studio))
         m.setattr(mcp_server, "_platform_supports_ui", lambda: self.macos)
-        m.setattr(mcp_server.bridge, "status", lambda: SimpleNamespace(running=self.bridge_running))
+        m.setattr(mcp_server.bridge, "status", lambda: SimpleNamespace(
+            running=self.bridge_running, to_dict=lambda: {"running": self.bridge_running}))
         m.setattr(mcp_server.bridge, "install_script", lambda idle: tmp_path / "ResolvePilotBridge.lua")
         import resolve_pilot.ui_automation as ui
         m.setattr(ui, "menu_pick", self.click)
@@ -101,6 +104,47 @@ def test_no_permission_to_click_is_said_once_with_what_to_do(world):
     (left,) = out["left_for_user"]
     assert left.startswith("In DaVinci Resolve choose Workspace > Scripts > ResolvePilotBridge.")
     assert "Privacy & Security > Accessibility" in left
+
+
+def test_appleevents_tcc_denial_when_clicking_fails_fast_without_90s_stall(world, monkeypatch):
+    world.resolve_running = True
+    attempts = 0
+
+    def denied_click(_path):
+        nonlocal attempts
+        attempts += 1
+        raise applescript.UIAutomationError(
+            "osascript failed (exit 1): execution error: Not authorised to send Apple events to System Events. (-1743)"
+        )
+
+    import resolve_pilot.ui_automation as ui
+    monkeypatch.setattr(ui, "menu_pick", denied_click)
+    out = mcp_server.setup_bridge("start", wait_seconds=90)
+    assert out["bridge_running"] is False and out["menu_clicked"] is False
+    assert attempts == 1 and world.now == 0.0
+    assert "Automation" in out["left_for_user"][0] and "-1743" in out["left_for_user"][0]
+
+
+def test_running_check_failure_fails_fast_and_surfaces_in_status(world, monkeypatch):
+    def broken_check():
+        raise applescript.UIAutomationError(
+            "osascript failed (exit 1): Not authorised to send Apple events to System Events. (-1743)"
+        )
+
+    import resolve_pilot.ui_automation as ui
+    monkeypatch.setattr(mcp_server.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ui, "is_resolve_running", broken_check)
+    monkeypatch.setattr(mcp_server, "_resolve_running", World._real_resolve_running)
+
+    status = mcp_server.resolve_pilot_status()
+    assert status["resolve_running"] is None
+    assert "Automation" in status["resolve_running_error"]
+
+    out = mcp_server.setup_bridge("start", wait_seconds=90)
+    assert out["bridge_running"] is False
+    assert world.launched == [] and world.now == 0.0
+    assert "Automation" in out["error"]
+    assert "not up yet" not in out["left_for_user"][0]
 
 
 def test_a_resolve_that_never_finishes_loading_stops_at_the_deadline(world):
