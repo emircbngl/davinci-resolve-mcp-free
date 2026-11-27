@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `grab_frames`, `scene_frames`, `read_video`, `timeline_frames`, and `screenshot_resolve` take `keep_files=true` to keep the images on disk and return their paths in `files`. The default still returns the images in the result and deletes the temporary files.
 - Portable tool schemas. What a client is shown has no `$ref`, `oneOf`, `anyOf`, or `const`, so Claude, Codex, Gemini, Cursor, and other MCP agents can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `run_lua` and `render_lua_snippet` take `args` as a JSON-object string.
 - `RESOLVE_PILOT_TOOLSET=core` lists the 15 talking-footage tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 52. Calls to a tool that is not listed still resolve by name. Server instructions address any MCP agent.
 - Multi-agent setup. README "Connecting your agent" covers Claude Desktop, Claude Code, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, and Grok CLI, with a template for each in `examples/`. Contributor notes moved from `claude.md` to `AGENTS.md`, with short `CLAUDE.md` and `GEMINI.md` pointers. A November 2026 server read-through is in `docs/audit-2026-11.md`.
