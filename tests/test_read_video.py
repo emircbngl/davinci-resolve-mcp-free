@@ -57,6 +57,12 @@ def test_segment_groups_are_contiguous_and_cover_everything():
     assert all(b[0] == a[1] + 1 for a, b in zip(groups, groups[1:]))
 
 
+def test_keep_files_keeps_the_separate_frames(color_video, whisper):
+    from pathlib import Path
+    header, _ = _split(mcp_server.read_video(str(color_video), keep_files=True))
+    assert len(header["files"]) == 3 and all(Path(p).is_file() for p in header["files"])
+
+
 def test_pairs_each_segment_with_its_frame_and_reuses_the_transcript_cache(color_video, whisper):
     header, blocks = _split(mcp_server.read_video(str(color_video)))
     assert header["ok"] is True and header["segment_count"] == 3 and header["missing_frames"] == []

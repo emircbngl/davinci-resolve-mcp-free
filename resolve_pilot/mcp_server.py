@@ -103,7 +103,8 @@ or as a backup (drt) before large edits.
 
 Seeing: grab_frames (frames at given times), scene_frames (one frame per scene) and read_video \
 (speech next to the matching frames) return images you can look at; layout="grid" packs them \
-into one cheaper contact sheet. analyze_quality finds silence, black, frozen and loud/quiet \
+into one cheaper contact sheet. Pass keep_files=true to keep those images on disk and get their \
+paths in `files`. analyze_quality finds silence, black, frozen and loud/quiet \
 stretches. timeline_frames shows the current timeline as Resolve renders it (grades, LUTs, \
 titles, transitions) on any OS; use it to verify edits. On macOS screenshot_resolve shows \
 Resolve's own window.
@@ -838,25 +839,53 @@ FrameWidth = Annotated[int, Field(ge=64, le=1920, description=(
 Layout = Annotated[Literal["separate", "grid"], Field(description=(
     "separate: one image per frame with its own label. grid: one contact sheet "
     "(cheaper; cells read left to right, top to bottom)."))]
+KeepFiles = Annotated[bool, Field(description=(
+    "Also keep the images on disk and list their paths in `files`. "
+    "Default false: the images are in the result and the temporary files are deleted."))]
+
+
+def _persist_frames(paths: list[Path], tool: str) -> list[str]:
+    """Copy images out of a temp directory into the server's frames folder."""
+    dest = state_dir("frames") / f"{tool}-{uuid.uuid4().hex[:12]}"
+    dest.mkdir(parents=True, exist_ok=True)
+    kept: list[str] = []
+    for path in paths:
+        target = dest / path.name
+        if target.exists():
+            target = dest / f"{path.stem}-{len(kept)}{path.suffix}"
+        shutil.copy2(path, target)
+        kept.append(str(target))
+    return kept
+
+
+def _remember_frames(header: dict[str, Any], paths: list[Path], tool: str, keep_files: bool) -> None:
+    """Record saved paths when the caller asked to keep the images."""
+    if not keep_files:
+        return
+    header["files"] = _persist_frames(paths, tool) if paths else []
 
 
 def _frames_result(header: dict[str, Any], frames: list, labels: list[str], layout: str,
-                   folder: Path) -> CallToolResult:
+                   folder: Path, keep_files: bool = False, tool: str = "frames") -> CallToolResult:
     """Header + labelled frames, separately or as one contact sheet."""
     header["returned"] = len(frames)
     if not frames:
         header["ok"] = False
         header["hint"] = "No frame could be extracted; see `dropped` for each timestamp's reason."
+        _remember_frames(header, [], tool, keep_files)
         return _content(header)
     if layout == "grid":
         sheet = folder / "contact_sheet.jpg"
         cols, rows = frame_grab.contact_sheet(frames, sheet)
         header["grid"] = {"cols": cols, "rows": rows}
         order = "; ".join(f"cell {i + 1}: {label}" for i, label in enumerate(labels))
+        _remember_frames(header, [sheet], tool, keep_files)
         return _content(header, f"Contact sheet {cols}x{rows}, reading order - {order}", sheet)
+    paths = [Path(frame.path) for frame in frames]
+    _remember_frames(header, paths, tool, keep_files)
     items: list[Any] = []
-    for frame, label in zip(frames, labels):
-        items.extend([label, Path(frame.path)])
+    for label, path in zip(labels, paths):
+        items.extend([label, path])
     return _content(header, *items)
 
 
@@ -867,6 +896,7 @@ def grab_frames(
     layout: Layout = "separate",
     width: FrameWidth = 480,
     max_frames: Annotated[int, Field(ge=1, le=48, description="Extra timestamps are reported in `dropped`.")] = 12,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Look at a video: return the frames at the given times as images.
 
@@ -879,7 +909,7 @@ def grab_frames(
         header = {"ok": True, "path": str(Path(path).expanduser().resolve()), "layout": layout,
                   "requested": len(at_seconds), "dropped": dropped}
         labels = [f"t={f.pts_seconds:.2f}s" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "grab_frames")
 
 
 @tool(READ, title="Scene frames")
@@ -892,6 +922,7 @@ def scene_frames(
         "At most this many scenes are shown, spread evenly over the video."))] = 16,
     offset_seconds: Annotated[float, Field(ge=0, description=(
         "Sample this long after each cut (capped at the scene's middle), past transitions."))] = 0.4,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See what is in a video: detect its scenes and return one representative frame per scene.
 
@@ -919,7 +950,7 @@ def scene_frames(
         }
         labels = [f"scene {shown[f.index]}: {starts[shown[f.index]]:.2f}-{ends[shown[f.index]]:.2f}s "
                   f"(frame at {f.pts_seconds:.2f}s)" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "scene_frames")
 
 
 QualityKind = Literal["silence", "black", "freeze", "loud", "quiet"]
@@ -1054,6 +1085,7 @@ def read_video(
     layout: Layout = "separate",
     max_chars_per_label: Annotated[int, Field(ge=40, le=4000)] = 400,
     wait_seconds: Annotated[float, Field(ge=0, le=600, description="As in transcribe_audio.")] = 45.0,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Watch and listen at once: what is said, next to what is on screen while it is said.
 
@@ -1109,15 +1141,20 @@ def read_video(
         ]
         header["grouped"] = len(groups) < len(segs)
         if layout == "grid" or not frames:
-            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder)
+            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder,
+                                  keep_files, "read_video")
         by_index = {f.index: f for f in frames}
         items: list[Any] = []
+        kept_paths: list[Path] = []
         for i, label in enumerate(labels):
             if i in by_index:
-                items.extend([label, Path(by_index[i].path)])
+                path = Path(by_index[i].path)
+                items.extend([label, path])
+                kept_paths.append(path)
             else:
                 items.append(f"{label} (no frame: {_dropped_reason(dropped, i)})")
         header["returned"] = len(frames)
+        _remember_frames(header, kept_paths, "read_video", keep_files)
         return _content(header, *items)
 
 
@@ -2786,6 +2823,7 @@ def timeline_frames(
     layout: Layout = "separate",
     width: FrameWidth = 640,
     channel: Channel = "auto",
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See the edit the way Resolve renders it: grades, LUTs, titles, effects, transitions.
 
@@ -2837,7 +2875,7 @@ def timeline_frames(
             header["note"] = ("Resolve wrote the very same picture for these pairs of positions "
                               "(indexes). That is right where the picture stands still; if it should "
                               "differ, Resolve had not drawn the new frame yet: ask for them again.")
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "timeline_frames")
 
 
 @tool(READ, title="Render status")
@@ -2866,6 +2904,7 @@ def screenshot_resolve(
     width: Annotated[int, Field(ge=320, le=3840, description="Downscale to this pixel width (never upscaled).")] = 1280,
     focus_first: Annotated[bool, Field(description=(
         "Bring Resolve to the front if none of its windows is on screen."))] = True,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See Resolve's UI: capture its main window as an image. macOS only.
 
@@ -2923,6 +2962,7 @@ def screenshot_resolve(
             # Screen points per returned pixel: x_screen = bounds.X + x_image * this.
             "points_per_pixel": round(float(bounds.get("Width", 0)) / returned[0], 4),
         }
+        _remember_frames(header, [final], "screenshot_resolve", keep_files)
         return _content(header, f"Resolve window '{window['name']}' ({returned[0]}x{returned[1]})", final)
 
 
