@@ -59,6 +59,11 @@ class FakeConsole:
         self.front = OTHER_APP
         self.comes_forward = True
         self.window = True
+        self.open = True            # whether Workspace > Console is currently open
+        self.position = (1400.0, 449.0)
+        self.size = (640.0, 508.0)
+        self.minimized = False
+        self.closed = 0
         self.takes_focus = True
         self.answers = True
         self.wanders = False        # the user goes to another app while we wait for the answer
@@ -98,6 +103,11 @@ class FakeConsole:
         self.front = RESOLVE_BUNDLE_ID
         if not self.window:
             return "NOCONSOLE"
+        was_open, pos, size, minimized = self.open, self.position, self.size, self.minimized
+        self.open = True
+        self.minimized = False
+        if hasattr(console, "_window"):
+            console._window.note(was_open, pos, size, minimized)
         if not self.takes_focus:
             return "NOFOCUS"
         self.own_keys.append(own_key)
@@ -120,7 +130,7 @@ class FakeConsole:
         self.pending = "Lua> " + text + "\n" + (self.run(text) if self.answers else "")
 
     def read(self, rid: str = ""):
-        if self.front != RESOLVE_BUNDLE_ID or not self.window:
+        if self.front != RESOLVE_BUNDLE_ID or not self.window or not self.open:
             return None
         return self.look(rid)
 
@@ -145,6 +155,24 @@ class FakeConsole:
             self.wanders = False
         self.front = bundle
 
+    def close_window(self) -> bool:
+        if self.front != RESOLVE_BUNDLE_ID:
+            return False
+        if self.open:
+            self.open = False
+            self.closed += 1
+        return True
+
+    def restore_window(self, position, size, minimized: bool = False) -> bool:
+        if self.front != RESOLVE_BUNDLE_ID or not self.open:
+            return False
+        if position is not None:
+            self.position = position
+        if size is not None:
+            self.size = size
+        self.minimized = minimized
+        return True
+
 
 class QuietSide:
     """Stand-in for console._quiet over the same Console: reached without Resolve in front
@@ -156,10 +184,59 @@ class QuietSide:
         self.arrivals: list[bool] = []
 
     def ready(self) -> bool:
-        return self.fake.background or self.found
+        return (self.fake.background and self.fake.open) or self.found
+
+    def enabled(self) -> bool:
+        return self.fake.background
+
+    def open_window(self, park: bool = False) -> bool:
+        if not self.fake.background or not self.fake.window:
+            return False
+        if not self.fake.open:
+            self.fake.open = True
+            self.fake.front = RESOLVE_BUNDLE_ID
+            if park:
+                self.park_window()
+            self.fake.activate(OTHER_APP)
+        elif park:
+            self.park_window()
+        return True
+
+    def park_window(self) -> bool:
+        if not self.fake.background or not self.fake.open:
+            return False
+        self.fake.size = console._PARKED_SIZE
+        self.fake.position = console._PARKED_POS
+        return True
+
+    def state(self):
+        if not self.fake.background:
+            return None
+        return console._WindowState(self.fake.open, self.fake.position, self.fake.size, self.fake.minimized)
+
+    def close_window(self) -> bool:
+        if not self.fake.background:
+            return False
+        if self.fake.open:
+            self.fake.position = console._DEFAULT_POS
+            self.fake.size = console._DEFAULT_SIZE
+            self.fake.open = False
+            self.fake.closed += 1
+        self.found = False
+        return True
+
+    def restore_window(self, state) -> bool:
+        if not self.fake.background or not self.fake.open:
+            return False
+        if state.position is not None:
+            self.fake.position = state.position
+        if state.size is not None:
+            self.fake.size = state.size
+        self.fake.minimized = state.minimized
+        return True
 
     def type(self, text: str):
-        if not self.fake.background:
+        if not self.fake.background or not self.fake.open or self.fake.minimized:
             return False
         if self.fake.busy:
             self.fake.busy -= 1
@@ -169,10 +246,12 @@ class QuietSide:
         return True
 
     def read(self, rid: str = ""):
-        return self.fake.look(rid) if self.fake.background else console._NOT_HERE
+        if not self.fake.background or not self.fake.open:
+            return console._NOT_HERE
+        return self.fake.look(rid)
 
     def wipe(self, rid: str) -> bool:
-        if not self.fake.background:
+        if not self.fake.background or not self.fake.open:
             return False
         self.fake.wipe(rid)
         return True
@@ -209,9 +288,12 @@ class FakeTimer:
 def _a_mac_with_resolve(monkeypatch, version="21.2.0", studio=False, probe="OK"):
     monkeypatch.delenv("RESOLVE_PILOT_CONSOLE", raising=False)
     monkeypatch.delenv(console.HOLD_ENV, raising=False)
+    monkeypatch.delenv("RESOLVE_PILOT_CONSOLE_WINDOW", raising=False)
     monkeypatch.setattr(FakeTimer, "made", [])
     monkeypatch.setattr(console, "_Timer", FakeTimer)
     monkeypatch.setattr(console, "_front", console._Front())
+    if hasattr(console, "_Window"):
+        monkeypatch.setattr(console, "_window", console._Window())
     monkeypatch.setattr(console, "_status_cache", None)
     monkeypatch.setattr(console.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(resolve_app, "installed", lambda: (version, studio))
@@ -236,6 +318,11 @@ def con(tmp_path, monkeypatch):
     monkeypatch.setattr(console, "_quiet", fake.quiet)
     monkeypatch.setattr(console, "_frontmost", lambda: fake.front)
     monkeypatch.setattr(console, "_activate", fake.activate)
+    if hasattr(console, "_close_window"):
+        monkeypatch.setattr(console, "_close_window", fake.close_window)
+    if hasattr(console, "_restore_window"):
+        monkeypatch.setattr(console, "_restore_window",
+                            lambda st: fake.restore_window(st.position, st.size, st.minimized))
     yield fake
     fake.lua.kill()
     fake.lua.wait()
@@ -815,6 +902,10 @@ def test_text_survives_the_way_to_accessibility_and_back():
             api.release(made)
     assert isinstance(ax.available(), bool)
     assert ax.AXError(ax.CANNOT_COMPLETE).busy and not ax.AXError(ax.INVALID).busy
+    pt = api.point_value(1400.0, -25.5)
+    sz = api.size_value(640.0, 508.0)
+    assert ax._python(api, pt, owned=True) == (1400.0, -25.5)
+    assert ax._python(api, sz, owned=True) == (640.0, 508.0)
 
 
 def test_a_return_that_did_not_arrive_is_pressed_again(con):
@@ -1056,3 +1147,207 @@ def test_status_says_what_is_missing_for_the_console(monkeypatch):
     assert any("Console channel is not usable yet" in s and "Accessibility" in s for s in st["next_steps"])
     with pytest.raises(bridge.BridgeNotRunning, match="Console cannot be used either"):
         mcp_server.run_lua(code="return 1")
+
+
+# ── keeping the Console window out of the user's way ─────────────────────────
+
+def test_a_console_the_server_opened_stays_parked_and_steals_no_focus_across_bursts(con):
+    con.background = True
+    con.open = False
+    assert console.exec_lua("return 1").result == 1
+    # Immediately shrunk & parked on open, with focus back on the user's app.
+    assert con.open and console._is_parked(con.size) and con.front == OTHER_APP
+    activated_once = list(con.activated)
+    assert console.exec_lua("return 2").result == 2
+    assert con.activated == activated_once and console._is_parked(con.size)
+    # After idle: stays parked so the next burst needs no reopen and steals zero focus.
+    FakeTimer.time_passes()
+    assert con.open and console._is_parked(con.size) and con.front == OTHER_APP
+    typed_before = len(con.typed)
+    assert console.exec_lua("return 3").result == 3
+    assert len(con.typed) == typed_before + 1
+    assert con.activated == activated_once and con.front == OTHER_APP and console._is_parked(con.size)
+    # If un-parked during a burst, idle settles it back to parked.
+    con.size = (640.0, 508.0)
+    assert console.exec_lua("return 4").result == 4
+    assert len(FakeTimer.waiting()) == 1
+    FakeTimer.time_passes()
+    assert console._is_parked(con.size) and con.open
+    # On server exit, normal geometry is restored and the Console is closed.
+    console._settle_at_exit()
+    assert not con.open and con.closed == 1 and con.size == console._DEFAULT_SIZE
+
+
+def test_a_console_the_server_opened_without_ax_is_closed_after_the_burst(con):
+    con.background = False
+    con.open = False
+    assert console.exec_lua("return 1").result == 1
+    assert con.open and con.closed == 0
+    assert console.exec_lua("return 2").result == 2
+    assert con.open and con.closed == 0
+    FakeTimer.time_passes()
+    assert not con.open and con.closed == 1 and con.front == OTHER_APP
+    typed_before = len(con.typed)
+    assert console.exec_lua("return 3").result == 3
+    assert len(con.typed) == typed_before + 1
+    FakeTimer.time_passes()
+    assert not con.open and con.closed == 2 and con.front == OTHER_APP
+
+
+def test_a_console_the_user_had_open_is_restored_and_not_closed(con):
+    con.background = True
+    con.open = True
+    con.position = (320.0, 180.0)
+    con.size = (700.0, 480.0)
+    assert console.exec_lua("return 1").result == 1
+    assert not console._is_parked(con.size)             # never parked when user had it open
+    con.position = (900.0, 600.0)                       # moved/resized during the burst
+    con.size = (640.0, 510.0)
+    assert console.exec_lua("return 2").result == 2
+    FakeTimer.time_passes()
+    assert con.open and con.closed == 0
+    assert con.position == (320.0, 180.0) and con.size == (700.0, 480.0)
+
+    # User had it open and minimized: AXRaise unminimizes it for the burst, then it goes back.
+    con.minimized = True
+    assert console.exec_lua("return 3").result == 3
+    assert not con.minimized
+    FakeTimer.time_passes()
+    assert con.open and con.closed == 0 and con.minimized
+    assert con.position == (320.0, 180.0) and con.size == (700.0, 480.0)
+
+
+def test_keep_leaves_the_console_window_untouched(con, monkeypatch):
+    assert console._hide_window() is True
+    monkeypatch.setenv(console.WINDOW_ENV, "keep")
+    assert console._hide_window() is False
+    con.background = True
+    con.open = False
+    assert console.exec_lua("return 1").result == 1
+    assert con.open and not console._is_parked(con.size) and con.closed == 0
+    FakeTimer.time_passes()
+    console._settle_at_exit()
+    assert con.open and not console._is_parked(con.size) and con.closed == 0
+
+    con.minimized = True
+    assert console.exec_lua("return 2").result == 2
+    FakeTimer.time_passes()
+    assert con.open and not con.minimized and con.closed == 0
+
+
+def test_a_request_during_hiding_still_succeeds(con, isolated_home):
+    import threading
+    from resolve_pilot._filelock import file_lock
+
+    con.background = False
+    con.open = False
+    assert console.exec_lua("return 1").result == 1
+    assert len(FakeTimer.waiting()) == 1
+
+    # 1. A request in this process holds _lock when the idle timer fires: not closed under it.
+    assert console._lock.acquire(timeout=1)
+    try:
+        FakeTimer.time_passes()
+        assert con.open and con.closed == 0
+    finally:
+        console._lock.release()
+    assert console.exec_lua("return 2").result == 2
+    assert len(FakeTimer.waiting()) == 1
+
+    # 2. Another resolve-pilot session holds console.lock when the timer fires: waits and retries.
+    with file_lock(bridge.bridge_dir() / "console.lock", 1.0):
+        FakeTimer.time_passes()
+        assert con.open and con.closed == 0
+        assert len(FakeTimer.waiting()) == 1
+
+    # 3. A request arrives concurrently while hiding is actively closing the Console.
+    entered = threading.Event()
+    proceed = threading.Event()
+    real_close = con.close_window
+
+    def slow_close():
+        entered.set()
+        proceed.wait(timeout=5.0)
+        return real_close()
+
+    monkeypatch_close = console._close_window
+    console._close_window = slow_close
+    result_box: list = []
+    err_box: list = []
+
+    def concurrent_request():
+        entered.wait(timeout=5.0)
+        try:
+            result_box.append(console.exec_lua("return 99").result)
+        except Exception as exc:  # pragma: no cover
+            err_box.append(exc)
+
+    worker = threading.Thread(target=concurrent_request)
+    worker.start()
+    threading.Timer(0.05, proceed.set).start()
+    FakeTimer.time_passes()
+    worker.join(timeout=5.0)
+    console._close_window = monkeypatch_close
+    assert err_box == [] and result_box == [99]
+    assert con.closed == 1 and con.open                 # closed once, then reopened for 99
+    FakeTimer.time_passes()
+    assert not con.open and con.closed == 2
+
+
+def test_quiet_parks_closes_and_restores_the_console_via_accessibility(resolve_ui):
+    ui = resolve_ui
+    close_btn = El("AXButton", AXSubrole="AXCloseButton")
+    ui.window.attributes.update(
+        AXPosition=(1400.0, 449.0), AXSize=(640.0, 508.0), AXMinimized=False, AXCloseButton=close_btn,
+    )
+
+    def do_close():
+        ui.app.attributes.update(AXFocusedWindow=ui.main, AXWindows=[ui.main])
+        ui.entry.fails = ui.shown.fails = ax.INVALID
+
+    close_btn.on_perform = do_close
+    st = ui.quiet.state()
+    assert st == console._WindowState(True, (1400.0, 449.0), (640.0, 508.0), False)
+
+    # Restore puts position back before size, and re-minimizes if needed, without closing.
+    ui.window.attributes.update(AXPosition=(5110.0, 1416.0), AXSize=(640.0, 512.0), AXMinimized=False)
+    order: list[str] = []
+    real_set = ui.window.set
+    ui.window.set = lambda name, val: (order.append(name), real_set(name, val))[-1]
+    assert ui.quiet.restore_window(console._WindowState(True, (320.0, 180.0), (700.0, 480.0), True))
+    assert order[:2] == ["AXPosition", "AXSize"]
+    assert ui.window.attributes["AXPosition"] == (320.0, 180.0)
+    assert ui.window.attributes["AXSize"] == (700.0, 480.0)
+    assert ui.window.attributes["AXMinimized"] is True
+    assert close_btn.performed == []
+
+    # Park shrinks to _PARKED_SIZE and moves to _PARKED_POS, remembering original geometry.
+    ui.window.attributes.update(AXPosition=(1400.0, 449.0), AXSize=(640.0, 508.0), AXMinimized=False)
+    assert ui.quiet.park_window() is True
+    assert ui.window.attributes["AXSize"] == console._PARKED_SIZE
+    assert ui.window.attributes["AXPosition"] == console._PARKED_POS
+
+    # Close restores geometry before pressing AXCloseButton and forgets cached elements.
+    assert ui.quiet.type("return 1") is True and ui.quiet.ready()
+    assert ui.quiet.close_window() is True
+    assert ui.window.attributes["AXPosition"] == (1400.0, 449.0)
+    assert ui.window.attributes["AXSize"] == (640.0, 508.0)
+    assert close_btn.performed == ["AXPress"] and not ui.quiet.ready()
+    assert ui.quiet.state() == console._WindowState(False)
+
+
+def test_system_events_fallback_records_and_settles_the_window(monkeypatch):
+    _a_mac_with_resolve(monkeypatch)
+    scripts: list[str] = []
+    replies = iter(["READY 4242\nOPEN 320,180 700,480", "OK", "OK", "NOTFRONT"])
+    monkeypatch.setattr(console.applescript, "osascript",
+                        lambda script, **kw: (scripts.append(script), next(replies))[1])
+    monkeypatch.setattr(console.keys, "press_return", lambda pid: True)
+    assert console._type("return 1") == "SENT"
+    assert console._window._snapshot == console._WindowState(True, (320.0, 180.0), (700.0, 480.0), False)
+    assert console._restore_window(console._window._snapshot) is True
+    assert "{320, 180}" in scripts[-1] and "{700, 480}" in scripts[-1]
+    assert console._close_window() is True and 'subrole is "AXCloseButton"' in scripts[-1]
+    assert console._close_window() is False
+
+
