@@ -39,10 +39,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
@@ -224,6 +225,61 @@ def _inspector_properties_schema(description: str) -> dict[str, Any]:
     return out
 
 
+def _annotation_allows_none(annotation: Any) -> bool:
+    """True when a tool parameter's annotation accepts JSON null."""
+    if annotation is Any:
+        return True
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        return any(_annotation_allows_none(arg) for arg in get_args(annotation))
+    if origin is Annotated:
+        args = get_args(annotation)
+        return bool(args) and _annotation_allows_none(args[0])
+    return annotation is type(None)
+
+
+def _null_as_omitted_keys(model: Any) -> set[str]:
+    """Optional fields whose type rejects null, named as the client sends them."""
+    fields = getattr(model, "model_fields", None) or {}
+    keys: set[str] = set()
+    for name, field in fields.items():
+        if field.is_required() or _annotation_allows_none(field.annotation):
+            continue
+        keys.add(name)
+        for alias in (getattr(field, "alias", None), getattr(field, "validation_alias", None)):
+            if isinstance(alias, str):
+                keys.add(alias)
+    return keys
+
+
+def _accept_explicit_null(meta: Any) -> None:
+    """Let an unused optional arrive as null. The published schema stays plain.
+
+    Portable schemas drop ``null`` from ``X | None`` and from fields that only
+    have a default, so a strict client never sees a null type. Models still
+    send ``null``. A field annotated to take None keeps it. Any other optional
+    treats null as "leave the key out" and uses its default. Required fields
+    still fail validation.
+    """
+    model = getattr(meta, "arg_model", None)
+    validate = getattr(meta, "validate_arguments", None)
+    if model is None or not callable(validate):
+        return
+    drop = _null_as_omitted_keys(model)
+    if not drop:
+        return
+
+    def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(arguments, dict):
+            arguments = {
+                key: value for key, value in arguments.items()
+                if not (key in drop and value is None)
+            }
+        return validate(arguments)
+
+    object.__setattr__(meta, "validate_arguments", validate_arguments)
+
+
 def _compact_registered(name: str) -> None:
     """Publish a portable schema. Validation still uses the pydantic model.
 
@@ -248,6 +304,7 @@ def _compact_registered(name: str) -> None:
         schema["properties"]["properties"] = _inspector_properties_schema(description)
     registered.parameters = schema
     registered.description = inspect.cleandoc(registered.description or "")
+    _accept_explicit_null(getattr(registered, "fn_metadata", None))
 
 
 # Every tool registered through @tool, in order: name -> (function, annotations).
