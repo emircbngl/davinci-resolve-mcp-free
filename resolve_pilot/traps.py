@@ -164,7 +164,17 @@ TRAPS: tuple[Trap, ...] = (
               "and bmd.readfile / writefile / readdir / createdir / getclipboard / setclipboard / "
               "executebg are nil; resolve, fusion, loadstring, os.getenv, bmd.wait, "
               "bmd.fileexists, bmd.readstring and bmd.writestring are there. That is a removal "
-              "on purpose, so resolve-pilot does not look for a way around it.",
+              "on purpose, so resolve-pilot does not look for a way around it. Probed again in "
+              "the 21.2.0 Free Console: print(type(io), type(ffi), type(bmd), "
+              "bmd and type(bmd.readfile), bmd and type(bmd.writefile), type(fusion), "
+              "type(require), type(load), type(loadstring), type(os), os and type(os.getenv), "
+              "type(bmd and bmd.getusing)) printed, tab-separated, nil, nil, table, nil, nil, "
+              "userdata, nil, function, function, table, function, function. fusion:LoadComp "
+              "read a .comp (a Text+ StyledText came back) and there is no comp:Save, "
+              "bmd.writefile or io to write one. copyfile calls io.open and fails; ZipFile "
+              "needs ffi; fusion:Execute, RunScript and the action strings for writefile and "
+              "createdir returned nil and created no file. fusion:MapPath and bmd.fileexists "
+              "do not read or write a file. No read-and-write primitive was found.",
         handling="The bridge falls back to LuaJIT's ffi for its files when io is missing, and "
                  "setup_bridge returns a console_command (dofile) to paste into the Console; that "
                  "is reported working on 21.1.1. On 21.1.2+ Free resolve_pilot_status and "
@@ -177,23 +187,35 @@ TRAPS: tuple[Trap, ...] = (
                  "its last 131,072 characters and drops a longer line whole, so answers come in "
                  "parts of 60,000. Resolve stays in the background: System Events does not list "
                  "the Console then (the panel hides), but Accessibility hands it out as Resolve's "
-                 "focused window and a Return sent to Resolve's process runs the line. Resolve "
-                 "comes to the front only when the Console cannot be reached that way (closed, "
-                 "a dialog open; RESOLVE_PILOT_CONSOLE=front asks for it always) and then stays "
-                 "there for RESOLVE_PILOT_CONSOLE_HOLD seconds after a call (default 4). On "
-                 "Windows and Linux the manual channel is left: give the user lua_code and the "
-                 "instructions.",
+                 "focused window and a Return sent to Resolve's process runs the line (AXConfirm "
+                 "and trailing newlines on the Console input do nothing; AXRaise is its only "
+                 "action). Opening a closed Workspace > Console activates Resolve for ~0.23 s "
+                 "before focus is returned immediately to the user's app. Because the Console is "
+                 "an AXFloatingWindow (Quartz layer 3 above the layer-0 project window) that "
+                 "cannot be ordered behind Resolve, AXMinimized refuses input focus without "
+                 "unminimizing (~0.6-1.3 s Dock animation), and macOS clamps off-screen "
+                 "AXPosition values to a display edge (~40x24 px at minimum AXSize 66x25), a "
+                 "server-opened Console is immediately shrunk and parked at the bottom-right "
+                 "display corner and kept open across bursts so later requests steal zero focus "
+                 "(restored and closed on server exit; RESOLVE_PILOT_CONSOLE_WINDOW=keep leaves "
+                 "it untouched). A Console the user already had open is restored in place. "
+                 "Resolve otherwise comes to the front only when the Console cannot be reached "
+                 "quietly (a modal dialog or Project Manager open; RESOLVE_PILOT_CONSOLE=front "
+                 "asks for it always) and then stays there for RESOLVE_PILOT_CONSOLE_HOLD seconds "
+                 "after a call (default 4). On Windows and Linux the manual channel is left: give "
+                 "the user lua_code and the instructions. The 21.2.0 measurement found no other "
+                 "file primitive, so none was added beside io, and ffi where io is missing.",
         source="measured",
         measured_on="21.2.0 Free, macOS (21.1.x: reported)",
         tools=("setup_bridge", "run_lua", "resolve_pilot_status"),
     ),
     Trap(
         id="claude-desktop-python-app-permissions",
-        title="Under Claude Desktop, Python.app is the app that needs macOS permissions",
-        symptom='Screenshots or UI automation stay blocked after "allow Claude" in System '
-                "Settings.",
-        cause="Claude Desktop starts MCP servers through a disclaimer helper that makes the "
-              "Python interpreter responsible for its own privacy permissions.",
+        title="Python.app may be the app that needs macOS permissions",
+        symptom="Screenshots or UI automation stay blocked after allowing the host app in "
+                "System Settings.",
+        cause="Some MCP hosts start servers through a helper that makes the Python "
+              "interpreter responsible for its own privacy permissions.",
         handling="Permission hints name the app macOS actually checks (often Python.app).",
         source="measured",
         measured_on="macOS with Claude Desktop",
@@ -268,6 +290,29 @@ TRAPS: tuple[Trap, ...] = (
         measured_on="Resolve 21.0.4 Free (Python) and Resolve 20.3 Free (bridge)",
         tools=("append_clips", "run_lua"),
         lua_methods=("AppendToTimeline",),
+    ),
+    Trap(
+        id="timeline-fps-fractional-refused",
+        title="Resolve 21.2 Free will not set a fractional timeline frame rate",
+        symptom="A new timeline asked for at 23.976 or 29.97 stays at the project rate, and a "
+                "clip appended afterwards is the wrong length for the rate that was asked for.",
+        cause="On 21.2.0 Free, SetSetting and SetSettings of timelineFrameRate accept the "
+              "whole-number strings \"24\", \"25\" and \"30\" only after useCustomSettings is "
+              "\"1\", and only as strings (the number 25 does not stick). \"23.976\", "
+              "\"23.98\", \"29.97\", \"29.97 DF\", \"59.94\", \"59.94 DF\", \"47.952\", comma "
+              "decimals and \"24000/1001\" / \"30000/1001\" all return false and leave the rate "
+              "unchanged. Drop frame stays off on a 24 or 30 fps timeline. A fractional rate "
+              "does exist after an FCPXML import (frameDuration 1001/24000s or 1001/30000s); "
+              "tcFormat DF comes in as timelineDropFrameTimecode \"1\" with a semicolon "
+              "timecode. SetSettings of \"29.97 DF\" on that timeline still returns false.",
+        handling="append_clips reads the rate back. If SetSetting returns false, or the number "
+                 "read back is not the one asked for, the call returns ok false, names both "
+                 "rates, and appends nothing. The empty timeline is left in place. Import an "
+                 "FCPXML timeline for 23.976 or 29.97.",
+        source="measured",
+        measured_on="21.2.0 Free, macOS",
+        tools=("append_clips", "run_lua"),
+        lua_methods=("SetSetting",),
     ),
 )
 

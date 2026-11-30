@@ -1,7 +1,7 @@
 """resolve-pilot MCP server.
 
-Exposes the editing toolkit over Model Context Protocol so Claude Desktop /
-Claude Code can drive a video editing session end-to-end without an API key.
+Exposes the editing toolkit over Model Context Protocol so an MCP agent can
+drive a video editing session end-to-end without an API key.
 
 Tool groups:
 - session:  resolve_pilot_status, get_workflow_guide, setup_bridge
@@ -21,7 +21,7 @@ resolve://guide/{name} (read-only context that costs the agent no tool call).
 
 Run as:
     python -m resolve_pilot.mcp_server
-or via Claude Desktop config (see README).
+or via the client's MCP config (see README).
 """
 # No `from __future__ import annotations`: the MCP SDK builds tool schemas
 # from these signatures, so keep the annotations as real objects.
@@ -39,10 +39,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
@@ -67,6 +68,7 @@ from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
 from resolve_pilot.exporters import srt as srt_export
 from resolve_pilot.lua_snippets import library as lua_lib
+from resolve_pilot.schema_portable import portable_schema
 from resolve_pilot.transcribe import store as transcripts
 from resolve_pilot.transcribe import Segment, available_engines
 from resolve_pilot.workflows import get_workflow, list_workflows
@@ -101,7 +103,8 @@ or as a backup (drt) before large edits.
 
 Seeing: grab_frames (frames at given times), scene_frames (one frame per scene) and read_video \
 (speech next to the matching frames) return images you can look at; layout="grid" packs them \
-into one cheaper contact sheet. analyze_quality finds silence, black, frozen and loud/quiet \
+into one cheaper contact sheet. Pass keep_files=true to keep those images on disk and get their \
+paths in `files`. analyze_quality finds silence, black, frozen and loud/quiet \
 stretches. timeline_frames shows the current timeline as Resolve renders it (grades, LUTs, \
 titles, transitions) on any OS; use it to verify edits. On macOS screenshot_resolve shows \
 Resolve's own window.
@@ -138,6 +141,9 @@ big rebuilds) call checkpoint(action='save'); the API has no undo. Titles: \
 add_title overlays Text+ on a track above V1; never insert titles any other way, as Resolve's \
 own title insert splits and ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
+
+Tool list: RESOLVE_PILOT_TOOLSET=core lists the talking-footage loop (about 15 tools). \
+The default full lists every tool.
 
 Conventions: times are seconds unless a parameter says frames. Marker positions can be given \
 in seconds; Resolve converts them with the timeline's real frame rate. Paths must be absolute \
@@ -193,51 +199,208 @@ def _explain(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
-def _compact_schema(node: Any, parent: str | None = None) -> Any:
-    """Drop pydantic's generated "title" entries ("in_seconds" -> "In Seconds").
+def _inspector_properties_schema(description: str) -> dict[str, Any]:
+    """The closed set of TimelineItem properties, as explicit fields.
 
-    They repeat the field names, and the tool list is loaded into every session:
-    about a tenth of its tokens. Properties that are *named* title are kept.
+    ``dict[str, Any]`` would advertise ``additionalProperties``, which strict
+    clients reject. Names are lowercase; the server still accepts the integer
+    enum values and any casing.
     """
-    if isinstance(node, dict):
-        return {k: _compact_schema(v, k) for k, v in node.items()
-                if not (k == "title" and isinstance(v, str) and parent != "properties")}
-    if isinstance(node, list):
-        return [_compact_schema(v) for v in node]
-    return node
+    properties: dict[str, Any] = {}
+    for key, spec in lua_lib.CLIP_PROPERTIES.items():
+        kind = spec[0]
+        if kind == "bool":
+            properties[key] = {"type": "boolean"}
+        elif kind == "number":
+            entry: dict[str, Any] = {"type": "number"}
+            if spec[1] is not None:
+                entry["minimum"] = spec[1]
+            if spec[2] is not None:
+                entry["maximum"] = spec[2]
+            properties[key] = entry
+        else:
+            properties[key] = {"type": "string", "enum": [name.lower() for name in spec[2]]}
+    out: dict[str, Any] = {"type": "object", "properties": properties}
+    if description:
+        out["description"] = description
+    return out
 
 
-def _plain_optionals(schema: dict[str, Any]) -> dict[str, Any]:
-    """Advertise an optional parameter as its type, not as `anyOf [type, null]` + `default
-    null`: a sixth of the schema text, and some clients lose the type behind the anyOf.
-    Leaving the parameter out is how it is omitted; pydantic still accepts null. Only the
-    tool's own parameters: inside nested models null can mean something (audio_bed: null).
+def _annotation_allows_none(annotation: Any) -> bool:
+    """True when a tool parameter's annotation accepts JSON null."""
+    if annotation is Any:
+        return True
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        return any(_annotation_allows_none(arg) for arg in get_args(annotation))
+    if origin is Annotated:
+        args = get_args(annotation)
+        return bool(args) and _annotation_allows_none(args[0])
+    return annotation is type(None)
+
+
+def _null_as_omitted_keys(model: Any) -> set[str]:
+    """Optional fields whose type rejects null, named as the client sends them."""
+    fields = getattr(model, "model_fields", None) or {}
+    keys: set[str] = set()
+    for name, field in fields.items():
+        if field.is_required() or _annotation_allows_none(field.annotation):
+            continue
+        keys.add(name)
+        for alias in (getattr(field, "alias", None), getattr(field, "validation_alias", None)):
+            if isinstance(alias, str):
+                keys.add(alias)
+    return keys
+
+
+def _without_null_optionals(arguments: dict[str, Any], drop: set[str]) -> dict[str, Any]:
+    return {
+        key: value for key, value in arguments.items()
+        if not (key in drop and value is None)
+    }
+
+
+def _accept_explicit_null(meta: Any) -> None:
+    """Let an unused optional arrive as null. The published schema stays plain.
+
+    Portable schemas drop ``null`` from ``X | None`` and from fields that only
+    have a default, so a strict client never sees a null type. Models still
+    send ``null``. A field annotated to take None keeps it. Any other optional
+    treats null as "leave the key out" and uses its default. Required fields
+    still fail validation.
+
+    mcp 2.x checks arguments in ``validate_arguments``. mcp 1.x checks them in
+    ``pre_parse_json`` and has no ``validate_arguments``, so both are covered.
     """
-    props = {}
-    for name, prop in (schema.get("properties") or {}).items():
-        kinds = prop.get("anyOf") if isinstance(prop, dict) else None
-        if (kinds and len(kinds) == 2 and {"type": "null"} in kinds
-                and prop.get("default", 0) is None):
-            (kind,) = [k for k in kinds if k != {"type": "null"}]
-            prop = {**kind, **{k: v for k, v in prop.items() if k not in ("anyOf", "default")}}
-        props[name] = prop
-    return {**schema, "properties": props} if props else schema
+    model = getattr(meta, "arg_model", None)
+    if model is None:
+        return
+    drop = _null_as_omitted_keys(model)
+    pre_parse = getattr(meta, "pre_parse_json", None)
+    if drop and callable(pre_parse):
+        def pre_parse_json(data: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(data, dict):
+                data = _without_null_optionals(data, drop)
+            return pre_parse(data)
+        object.__setattr__(meta, "pre_parse_json", pre_parse_json)
+
+    validate = getattr(meta, "validate_arguments", None)
+    if callable(validate):
+        if not drop:
+            return
+
+        def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+            if isinstance(arguments, dict):
+                arguments = _without_null_optionals(arguments, drop)
+            return validate(arguments)
+        object.__setattr__(meta, "validate_arguments", validate_arguments)
+        return
+
+    # mcp 1.x has no validate_arguments. The tool call uses pre_parse_json.
+    def validate_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+        parsed = meta.pre_parse_json(arguments)
+        return model.model_validate(parsed).model_dump_one_level()
+    object.__setattr__(meta, "validate_arguments", validate_arguments)
 
 
 def _compact_registered(name: str) -> None:
-    # Both SDKs keep registered tools on a private _tool_manager; if that ever moves,
-    # the tool keeps its full schema, which is fine.
+    """Publish a portable schema. Validation still uses the pydantic model.
+
+    Both SDKs keep registered tools on a private ``_tool_manager``. A missing
+    manager leaves the tool on its original schema; a bug in the rewrite raises
+    so a broken schema cannot ship quietly.
+    """
     try:
         registered = mcp._tool_manager.get_tool(name)
-        registered.parameters = _plain_optionals(_compact_schema(registered.parameters))
-        registered.description = inspect.cleandoc(registered.description or "")
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"resolve-pilot: schema compaction failed for {name}: {exc}", file=sys.stderr)
+        return
+    if registered is None:
+        return
+    raw = registered.parameters
+    description = ""
+    if name == "set_clip_properties" and isinstance(raw, dict):
+        prop = (raw.get("properties") or {}).get("properties")
+        if isinstance(prop, dict):
+            description = prop.get("description") or ""
+    schema = portable_schema(raw)
+    if name == "set_clip_properties" and "properties" in schema.get("properties", {}):
+        schema["properties"]["properties"] = _inspector_properties_schema(description)
+    registered.parameters = schema
+    registered.description = inspect.cleandoc(registered.description or "")
+    _accept_explicit_null(getattr(registered, "fn_metadata", None))
 
 
 # Every tool registered through @tool, in order: name -> (function, annotations).
 # resolve://capabilities is built from this, so it cannot drift from the server.
 _TOOLS: dict[str, tuple[Any, ToolAnnotations]] = {}
+
+# The talking-footage loop (one-prompt edit, rough cut, subtitles). Music-video
+# and scene tools, and the secondary live tools, stay on the full list.
+CORE_TOOLS: tuple[str, ...] = (
+    "resolve_pilot_status",
+    "get_workflow_guide",
+    "scan_folder",
+    "transcribe_audio",
+    "scan_speech",
+    "grab_frames",
+    "plan_from_transcript",
+    "edit_plan",
+    "render_preview",
+    "export_fcpxml",
+    "export_srt",
+    "import_timeline",
+    "add_subtitles",
+    "setup_bridge",
+    "get_resolve_state",
+)
+
+
+def toolset_name() -> str:
+    """``RESOLVE_PILOT_TOOLSET`` at call time: ``full`` (default) or ``core``."""
+    raw = os.environ.get("RESOLVE_PILOT_TOOLSET", "full").strip().lower()
+    if raw in ("", "full"):
+        return "full"
+    if raw == "core":
+        return "core"
+    raise ValueError(
+        f"RESOLVE_PILOT_TOOLSET={raw!r} is not valid. Use 'full' (default, every tool) "
+        "or 'core' (the talking-footage loop)."
+    )
+
+
+def _visible_tool_names() -> set[str] | None:
+    if toolset_name() == "full":
+        return None
+    return set(CORE_TOOLS)
+
+
+def _install_toolset_filter() -> None:
+    """Hide non-core tools from list_tools. Calls still resolve by name.
+
+    The protocol handler and ``mcp.list_tools`` both go through the manager,
+    on mcp 1.x and 2.x. Read the env when the list is requested so a test can
+    switch it without re-importing the server.
+    """
+    manager = mcp._tool_manager
+    original = manager.list_tools
+
+    def list_tools(*args, **kwargs):
+        def pick(listed):
+            allowed = _visible_tool_names()
+            if allowed is None:
+                return listed
+            by_name = {item.name: item for item in listed}
+            return [by_name[name] for name in CORE_TOOLS if name in by_name]
+
+        tools = original(*args, **kwargs)
+        if inspect.isawaitable(tools):
+            async def filtered():
+                return pick(await tools)
+            return filtered()
+        return pick(tools)
+
+    manager.list_tools = list_tools
 
 
 def tool(annotations: ToolAnnotations, title: str | None = None):
@@ -300,18 +463,43 @@ def _platform_supports_ui() -> bool:
 # Session
 # ────────────────────────────────────────────────────────────────────────────
 
+_ACCESSIBILITY_ERRORS = ("assistive access", "-25211", "-1719")
+_AUTOMATION_ERRORS = ("-1743", "not authorised to send apple events", "not authorized to send apple events")
+_last_running_error: str | None = None
+
+
+def _tcc_permission_message(error: str) -> str | None:
+    low = error.lower()
+    if any(mark in low for mark in _ACCESSIBILITY_ERRORS):
+        from resolve_pilot.ui_automation.permissions import permission_hint
+        return "this server may not click in other apps: " + permission_hint("Accessibility")
+    if any(mark in low for mark in _AUTOMATION_ERRORS):
+        from resolve_pilot.ui_automation.permissions import responsible_app
+        return (
+            f"macOS denied Apple Events (-1743). Allow '{responsible_app()}' to control "
+            "System Events (and DaVinci Resolve) in System Settings > Privacy & Security > Automation."
+        )
+    return None
+
+
 def _resolve_running() -> bool | None:
+    global _last_running_error
+    _last_running_error = None
     try:
         sysname = platform.system()
         if sysname == "Darwin":
             from resolve_pilot.ui_automation import is_resolve_running
             return is_resolve_running()
         if sysname == "Windows":
-            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
-                                 capture_output=True, text=True, timeout=5).stdout
-            return "Resolve.exe" in out
-        return subprocess.run(["pgrep", "-x", "resolve"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
+            proc = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Resolve.exe", "/NH"],
+                                  capture_output=True, text=True, timeout=5, check=True)
+            return "Resolve.exe" in proc.stdout
+        proc = subprocess.run(["pgrep", "-x", "resolve"], capture_output=True, text=True, timeout=5)
+        if proc.returncode in (0, 1):
+            return proc.returncode == 0
+        raise RuntimeError(proc.stderr.strip() or f"pgrep exited with {proc.returncode}")
+    except Exception as e:
+        _last_running_error = str(e)
         return None
 
 
@@ -402,14 +590,16 @@ def resolve_pilot_status() -> dict[str, Any]:
                           "pip install -e '.[transcribe]' on Apple Silicon, otherwise "
                           "pip install -e '.[transcribe-cpu]'.")
 
-    return {
+    running = _resolve_running()
+    running_err = _last_running_error if running is None else None
+    result: dict[str, Any] = {
         "version": __version__,
         "platform": platform.system(),
         "arch": platform.machine(),
         "python": sys.version.split()[0],
         "mcp_sdk": sdk,
         "ffmpeg": has_ffmpeg,
-        "resolve_running": _resolve_running(),
+        "resolve_running": running,
         "resolve_version": resolve_version,
         "channel": channel,
         "studio_api": {"available": studio_ok, "detail": studio_detail},
@@ -428,6 +618,9 @@ def resolve_pilot_status() -> dict[str, Any]:
         },
         "next_steps": next_steps,
     }
+    if running_err:
+        result["resolve_running_error"] = _tcc_permission_message(running_err) or running_err
+    return result
 
 
 @tool(READ, title="Workflow guides")
@@ -455,7 +648,7 @@ def setup_bridge(
     idle_minutes: Annotated[int, Field(ge=1, le=24 * 60,
                                        description="Bridge exits after this long without requests.")] = 60,
     wait_seconds: Annotated[int, Field(ge=0, le=300, description=(
-        "start: how long to wait for Resolve and the bridge to come up."))] = 90,
+        "start: how long to wait for Resolve and the bridge to come up."))] = 45,
 ) -> dict[str, Any]:
     """Set up the live Lua bridge that lets you control Resolve directly — in the Free edition too.
 
@@ -555,7 +748,17 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
             time.sleep(1.0)
         return True
 
-    if not _resolve_running():
+    running = _resolve_running()
+    if running is None:
+        raw_err = _last_running_error or "process check returned no answer"
+        why = _tcc_permission_message(raw_err) or raw_err
+        out["error"] = f"Could not check whether DaVinci Resolve is running: {why}"
+        out["left_for_user"] = [
+            f"Could not check whether DaVinci Resolve is running ({why}). "
+            f"Open DaVinci Resolve if needed, then: {_CLICK_IT}"
+        ]
+        return out
+    if not running:
         try:
             out["resolve_started"] = _launch_resolve()
         except (OSError, subprocess.SubprocessError) as e:
@@ -565,10 +768,23 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
             out["left_for_user"] = ["Start DaVinci Resolve (it was not found where it is usually "
                                     "installed), then call setup_bridge(action='start') again."]
             return out
-        if not wait_for(lambda: bool(_resolve_running())):
-            out["left_for_user"] = ["Resolve was started but is not up yet. Call "
-                                    "setup_bridge(action='start') again in a moment."]
-            return out
+        while True:
+            cur = _resolve_running()
+            if cur is True:
+                break
+            if cur is None:
+                raw_err = _last_running_error or "process check returned no answer"
+                why = _tcc_permission_message(raw_err) or raw_err
+                out["error"] = f"Could not check whether DaVinci Resolve is running: {why}"
+                out["left_for_user"] = [
+                    f"Resolve was started, but checking whether it is up failed ({why}). {_CLICK_IT}"
+                ]
+                return out
+            if time.monotonic() >= deadline:
+                out["left_for_user"] = ["Resolve was started but is not up yet. Call "
+                                        "setup_bridge(action='start') again in a moment."]
+                return out
+            time.sleep(1.0)
     can_start, note = _bridge_on_this_resolve(*_resolve_app())
     if note:
         out["resolve_note"] = note
@@ -580,21 +796,20 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
         return out
     from resolve_pilot.ui_automation import menu_pick as click_menu
     from resolve_pilot.ui_automation.applescript import UIAutomationError
-    from resolve_pilot.ui_automation.permissions import permission_hint
-    clicked, error = False, ""
+    clicked, error, tcc_reason = False, "", None
     while not clicked:   # the menu is there only once Resolve has finished loading
         try:
             click_menu(_BRIDGE_MENU)
             clicked = True
         except UIAutomationError as e:
             error = str(e)
-            if "assistive access" in error or time.monotonic() >= deadline:
+            tcc_reason = _tcc_permission_message(error)
+            if tcc_reason is not None or time.monotonic() >= deadline:
                 break    # no permission: trying again changes nothing
             time.sleep(2.0)
     out["menu_clicked"] = clicked
     if not clicked:
-        why = ("this server may not click in other apps: " + permission_hint("Accessibility")
-               if "assistive access" in error else f"the click failed ({error})")
+        why = tcc_reason if tcc_reason is not None else f"the click failed ({error})"
         out["left_for_user"] = [f"{_CLICK_IT} It could not be clicked for you because {why}"]
         return out
     out["bridge_running"] = wait_for(lambda: bridge.status().running)
@@ -647,19 +862,125 @@ def probe_media(path: str) -> dict[str, Any]:
     return analyzers.probe_media(path).to_dict()
 
 
+JobWait = Annotated[float, Field(ge=0, le=600, description=(
+    "Seconds to wait before returning status='running' (poll again with the same arguments)."))]
+# How long tools that run an analysis on the side (plan_from_scenes, add_quality_markers)
+# wait for it before answering status='running'; inside 60 s client tool timeouts.
+ANALYSIS_WAIT = 45.0
+
+
+def _analysis_job(
+    kind: str,
+    path: str,
+    params: list[Any],
+    compute,
+    encode,
+    decode,
+    wait_seconds: float,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Run an ffmpeg analysis through ``_jobs.run`` and cache results on disk per file."""
+    p = Path(path).expanduser()
+    try:
+        resolved = p.resolve()
+        st = resolved.stat()
+        file_id: list[Any] = [str(resolved), st.st_size, st.st_mtime_ns]
+        cacheable = True
+    except OSError:
+        file_id = [str(p), None, None]
+        cacheable = False
+    digest = hashlib.sha1(json.dumps([kind, file_id, params], sort_keys=True).encode()).hexdigest()[:14]
+    job_key = f"{kind}-{digest}"
+    cache_path = state_dir("analysis") / f"{job_key}.json" if cacheable else None
+    if cache_path is not None and not refresh and not _jobs.is_running(job_key) and cache_path.is_file():
+        try:
+            saved = json.loads(cache_path.read_text(encoding="utf-8"))
+            return {"status": "done", "result": decode(saved)}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def work(_report):
+        raw = compute()
+        if cache_path is not None:
+            tmp = cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(encode(raw), ensure_ascii=False), encoding="utf-8")
+            tmp.replace(cache_path)
+        return raw
+
+    return _jobs.run(job_key, work, wait_seconds)
+
+
+def _scenes_job(path: str, threshold: float, wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "scenes",
+        path,
+        [round(float(threshold), 4)],
+        lambda: analyzers.detect_scenes(path, threshold=threshold),
+        lambda cuts: [c.to_dict() for c in cuts],
+        lambda rows: [analyzers.SceneCut(pts_seconds=float(r["pts_seconds"]), score=float(r["score"])) for r in rows],
+        wait_seconds,
+        refresh,
+    )
+
+
+def _beats_job(path: str, min_seconds_between: float, energy_threshold_db: float,
+               wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "beats",
+        path,
+        [round(float(min_seconds_between), 6), round(float(energy_threshold_db), 4)],
+        lambda: analyzers.detect_beats(path, min_seconds_between=min_seconds_between,
+                                       energy_threshold_db=energy_threshold_db),
+        lambda beats: [b.to_dict() for b in beats],
+        lambda rows: [analyzers.Beat(pts_seconds=float(r["pts_seconds"]), strength=float(r["strength"])) for r in rows],
+        wait_seconds,
+        refresh,
+    )
+
+
+def _quality_job(path: str, window_seconds: float, merge_gap_seconds: float,
+                 wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "quality",
+        path,
+        [round(float(window_seconds), 4), round(float(merge_gap_seconds), 4)],
+        lambda: analyzers.analyze_quality(path, window_seconds=window_seconds,
+                                          merge_gap_seconds=merge_gap_seconds),
+        lambda pair: {"spans": [s.to_dict() for s in pair[0]], "meta": pair[1]},
+        lambda data: ([analyzers.quality.Span(**s) for s in data["spans"]], data["meta"]),
+        wait_seconds,
+        refresh,
+    )
+
+
+def _job_running(job: dict[str, Any], doing: str, tool_name: str) -> dict[str, Any]:
+    """The answer for a background analysis that has not finished within wait_seconds."""
+    return {
+        "status": "running",
+        "job_id": job["job_id"],
+        "elapsed_seconds": job["elapsed_seconds"],
+        "next_step": f"Still {doing} in the background. Call {tool_name} again with the same arguments.",
+    }
+
+
 @tool(READ, title="Detect scene cuts")
 def detect_scenes(
     path: str,
     threshold: Annotated[float, Field(ge=0, le=100, description=(
         "Lower = more sensitive (8 catches lighting changes); 30+ returns only hard cuts."))] = 10.0,
     limit: Annotated[int, Field(ge=1, description="Return at most this many cuts (the strongest).")] = 500,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Detect scene cuts in a video with ffmpeg's scdet filter.
 
-    Returns cut times in seconds with a 0-100 score. Decoding is roughly real-time or
-    faster, so hour-long files take a while.
+    Returns cut times in seconds with a 0-100 score. Long files keep running in the
+    background: if `status` is "running", call detect_scenes again with the same arguments.
     """
-    cuts = analyzers.detect_scenes(path, threshold=threshold)
+    job = _scenes_job(path, threshold, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "detecting scenes", "detect_scenes")
+    cuts = job["result"]
     kept = sorted(sorted(cuts, key=lambda c: -c.score)[:limit], key=lambda c: c.pts_seconds)
     return {
         "count": len(cuts),
@@ -674,13 +995,18 @@ def detect_beats(
     min_seconds_between: Annotated[float, Field(gt=0, description="Smallest gap between beats (0.2 caps at 300 BPM).")] = 0.20,
     energy_threshold_db: Annotated[float, Field(description="Relative to the loudest onset; higher (less negative) keeps fewer, stronger beats.")] = -25.0,
     min_strength: Annotated[float, Field(ge=0, le=1, description="Drop beats weaker than this (0-1).")] = 0.0,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Detect beats / onsets in a song (energy based) for cutting to music.
 
     `beats` is a list of [seconds, strength 0-1]. `tempo_bpm_estimate` is a rough guide only.
+    Long files return `status: "running"`; call detect_beats again with the same arguments.
     """
-    beats = analyzers.detect_beats(path, min_seconds_between=min_seconds_between,
-                                   energy_threshold_db=energy_threshold_db)
+    job = _beats_job(path, min_seconds_between, energy_threshold_db, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "detecting beats", "detect_beats")
+    beats = job["result"]
     kept = [b for b in beats if b.strength >= min_strength]
     return {
         "count": len(kept),
@@ -699,25 +1025,53 @@ FrameWidth = Annotated[int, Field(ge=64, le=1920, description=(
 Layout = Annotated[Literal["separate", "grid"], Field(description=(
     "separate: one image per frame with its own label. grid: one contact sheet "
     "(cheaper; cells read left to right, top to bottom)."))]
+KeepFiles = Annotated[bool, Field(description=(
+    "Also keep the images on disk and list their paths in `files`. "
+    "Default false: the images are in the result and the temporary files are deleted."))]
+
+
+def _persist_frames(paths: list[Path], tool: str) -> list[str]:
+    """Copy images out of a temp directory into the server's frames folder."""
+    dest = state_dir("frames") / f"{tool}-{uuid.uuid4().hex[:12]}"
+    dest.mkdir(parents=True, exist_ok=True)
+    kept: list[str] = []
+    for path in paths:
+        target = dest / path.name
+        if target.exists():
+            target = dest / f"{path.stem}-{len(kept)}{path.suffix}"
+        shutil.copy2(path, target)
+        kept.append(str(target))
+    return kept
+
+
+def _remember_frames(header: dict[str, Any], paths: list[Path], tool: str, keep_files: bool) -> None:
+    """Record saved paths when the caller asked to keep the images."""
+    if not keep_files:
+        return
+    header["files"] = _persist_frames(paths, tool) if paths else []
 
 
 def _frames_result(header: dict[str, Any], frames: list, labels: list[str], layout: str,
-                   folder: Path) -> CallToolResult:
+                   folder: Path, keep_files: bool = False, tool: str = "frames") -> CallToolResult:
     """Header + labelled frames, separately or as one contact sheet."""
     header["returned"] = len(frames)
     if not frames:
         header["ok"] = False
         header["hint"] = "No frame could be extracted; see `dropped` for each timestamp's reason."
+        _remember_frames(header, [], tool, keep_files)
         return _content(header)
     if layout == "grid":
         sheet = folder / "contact_sheet.jpg"
         cols, rows = frame_grab.contact_sheet(frames, sheet)
         header["grid"] = {"cols": cols, "rows": rows}
         order = "; ".join(f"cell {i + 1}: {label}" for i, label in enumerate(labels))
+        _remember_frames(header, [sheet], tool, keep_files)
         return _content(header, f"Contact sheet {cols}x{rows}, reading order - {order}", sheet)
+    paths = [Path(frame.path) for frame in frames]
+    _remember_frames(header, paths, tool, keep_files)
     items: list[Any] = []
-    for frame, label in zip(frames, labels):
-        items.extend([label, Path(frame.path)])
+    for label, path in zip(labels, paths):
+        items.extend([label, path])
     return _content(header, *items)
 
 
@@ -728,6 +1082,7 @@ def grab_frames(
     layout: Layout = "separate",
     width: FrameWidth = 480,
     max_frames: Annotated[int, Field(ge=1, le=48, description="Extra timestamps are reported in `dropped`.")] = 12,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Look at a video: return the frames at the given times as images.
 
@@ -740,7 +1095,7 @@ def grab_frames(
         header = {"ok": True, "path": str(Path(path).expanduser().resolve()), "layout": layout,
                   "requested": len(at_seconds), "dropped": dropped}
         labels = [f"t={f.pts_seconds:.2f}s" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "grab_frames")
 
 
 @tool(READ, title="Scene frames")
@@ -753,16 +1108,23 @@ def scene_frames(
         "At most this many scenes are shown, spread evenly over the video."))] = 16,
     offset_seconds: Annotated[float, Field(ge=0, description=(
         "Sample this long after each cut (capped at the scene's middle), past transitions."))] = 0.4,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See what is in a video: detect its scenes and return one representative frame per scene.
 
     The fastest way to get a visual overview of unfamiliar footage. `scenes` lists every
     scene's start/end; the frames show a sample of them (all when they fit max_frames).
+    Long files return `status: "running"`; call scene_frames again with the same arguments.
     """
     info = analyzers.probe_media(path)
     if not info.video_codec:
         raise ValueError(f"{Path(path).name} has no video stream.")
-    cuts = analyzers.detect_scenes(path, threshold=threshold)
+    job = _scenes_job(path, threshold, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _content(_job_running(job, "detecting scenes", "scene_frames"))
+    cuts = job["result"]
     starts = [0.0] + [c.pts_seconds for c in cuts if 0.0 < c.pts_seconds < info.duration_seconds]
     ends = starts[1:] + [info.duration_seconds]
     points = frame_grab.sample_points(starts, offset_seconds, info.duration_seconds)
@@ -780,18 +1142,15 @@ def scene_frames(
         }
         labels = [f"scene {shown[f.index]}: {starts[shown[f.index]]:.2f}-{ends[shown[f.index]]:.2f}s "
                   f"(frame at {f.pts_seconds:.2f}s)" for f in frames]
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "scene_frames")
 
 
 QualityKind = Literal["silence", "black", "freeze", "loud", "quiet"]
 
 
-def _quality_spans(path: str, kinds: list[str] | None, min_seconds: float, window_seconds: float,
-                   merge_gap_seconds: float) -> tuple[list, dict[str, Any]]:
-    spans, meta = analyzers.analyze_quality(path, window_seconds=window_seconds,
-                                            merge_gap_seconds=merge_gap_seconds)
+def _filter_quality_spans(spans: list, kinds: list[str] | None, min_seconds: float) -> list:
     wanted = set(kinds or analyzers.quality.KINDS)
-    return [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds], meta
+    return [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds]
 
 
 @tool(READ, title="Analyze quality")
@@ -803,6 +1162,8 @@ def analyze_quality(
         "loud/quiet are judged against the median level of this window around each moment."))] = 30.0,
     merge_gap_seconds: Annotated[float, Field(ge=0, le=10, description="Join same-kind spans closer than this.")] = 0.5,
     limit: Annotated[int, Field(ge=1, description="Return at most this many spans (the strongest and longest).")] = 200,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Find questionable or notable stretches: silence, black frames, frozen picture,
     and audio that is unusually loud or quiet for its surroundings.
@@ -810,9 +1171,14 @@ def analyze_quality(
     Times are seconds in the media file. Use it to skip dead air and black/frozen
     footage when planning a cut, or turn the spans into timeline markers with
     add_quality_markers. Detectors missing from this ffmpeg build are listed in
-    `detectors_skipped`.
+    `detectors_skipped`. Long files return `status: "running"`; call analyze_quality again
+    with the same arguments.
     """
-    spans, meta = _quality_spans(path, kinds, min_seconds, window_seconds, merge_gap_seconds)
+    job = _quality_job(path, window_seconds, merge_gap_seconds, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _job_running(job, "analyzing quality", "analyze_quality")
+    all_spans, meta = job["result"]
+    spans = _filter_quality_spans(all_spans, kinds, min_seconds)
     kept = sorted(spans, key=lambda s: -(s.score * (s.end - s.start)))[:limit]
     kept.sort(key=lambda s: (s.start, s.kind))
     counts: dict[str, int] = {}
@@ -915,6 +1281,7 @@ def read_video(
     layout: Layout = "separate",
     max_chars_per_label: Annotated[int, Field(ge=40, le=4000)] = 400,
     wait_seconds: Annotated[float, Field(ge=0, le=600, description="As in transcribe_audio.")] = 45.0,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """Watch and listen at once: what is said, next to what is on screen while it is said.
 
@@ -970,15 +1337,20 @@ def read_video(
         ]
         header["grouped"] = len(groups) < len(segs)
         if layout == "grid" or not frames:
-            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder)
+            return _frames_result(header, frames, [labels[f.index] for f in frames], layout, folder,
+                                  keep_files, "read_video")
         by_index = {f.index: f for f in frames}
         items: list[Any] = []
+        kept_paths: list[Path] = []
         for i, label in enumerate(labels):
             if i in by_index:
-                items.extend([label, Path(by_index[i].path)])
+                path = Path(by_index[i].path)
+                items.extend([label, path])
+                kept_paths.append(path)
             else:
                 items.append(f"{label} (no frame: {_dropped_reason(dropped, i)})")
         header["returned"] = len(frames)
+        _remember_frames(header, kept_paths, "read_video", keep_files)
         return _content(header, *items)
 
 
@@ -1213,9 +1585,16 @@ def plan_from_scenes(
     min_duration: Annotated[float, Field(ge=0, description="Skip scenes shorter than this.")] = 1.0,
     fps: Annotated[float | None, Field(gt=0)] = None,
 ) -> dict[str, Any]:
-    """Draft a rough cut with one clip per scene; refine it with edit_plan."""
+    """Draft a rough cut with one clip per scene; refine it with edit_plan.
+
+    Without `cuts`, scenes are detected first (in the background on long files: on
+    `status: "running"` call plan_from_scenes again with the same arguments).
+    """
     if cuts is None:
-        scene_cuts = analyzers.detect_scenes(source_path, threshold=threshold)
+        job = _scenes_job(source_path, threshold, wait_seconds=ANALYSIS_WAIT)
+        if job["status"] == "running":
+            return _job_running(job, "detecting scenes", "plan_from_scenes")
+        scene_cuts = job["result"]
     else:
         scene_cuts = [analyzers.SceneCut(pts_seconds=float(t), score=0.0) for t in cuts]
     plan = roughcut.plan_from_scenes(source_path, scene_cuts, title=title,
@@ -1565,7 +1944,7 @@ def render_preview(
     transcript_ids: Annotated[list[str] | None, Field(description=(
         "Transcripts of the plan's sources for captions, when the plan does not know them (see export_srt)."))] = None,
     wait_seconds: Annotated[float, Field(ge=0, le=600, description=(
-        "How long to wait; on `status: running` call again with the same arguments."))] = 60.0,
+        "How long to wait; on `status: running` call again with the same arguments."))] = 45.0,
     refresh: Annotated[bool, Field(description="Render again even if this plan's preview is up to date.")] = False,
 ) -> dict[str, Any]:
     """Watch a plan without Resolve: render it to a small MP4 and check it automatically.
@@ -1616,7 +1995,7 @@ def render_preview(
     job = _jobs.run(f"preview-{plan_id}-{key}-{refresh}", work, wait_seconds)
     if job["status"] == "running":
         done, total = job["progress"] or [0, len(plan.clips)]
-        return {"status": "running", "elapsed_seconds": job["elapsed_seconds"],
+        return {"status": "running", "job_id": job["job_id"], "elapsed_seconds": job["elapsed_seconds"],
                 "pieces_done": done, "pieces": total,
                 "next_step": "Call render_preview again with the same arguments."}
     return finish(job["result"], cached=False)
@@ -1729,7 +2108,7 @@ def import_media(
     rows_bin = lua_lib.normalize_bin(bin)
     return control.perform(lua_lib.snippet_import_media(full, rows_bin),
                            lambda: _studio().import_media(full, rows_bin),
-                           channel, timeout=60.0 + 5.0 * len(full))
+                           channel, timeout=45.0 + 5.0 * len(full))
 
 
 class ClipIn(BaseModel):
@@ -1766,7 +2145,8 @@ def append_clips(
         "Create an empty timeline with this name first (refused if the name exists), make it "
         "current and append there. clips may be empty."))] = None,
     new_timeline_fps: Annotated[float | None, Field(gt=0, le=120, description=(
-        "Frame rate for the new timeline; default: the project's. Read back in timeline.fps."))] = None,
+        "Frame rate for the new timeline; default: the project's. Read back in timeline.fps. "
+        "If Resolve does not keep that rate, the call fails and nothing is appended."))] = None,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Build or extend a timeline live: append source ranges to the current, a named or a new
@@ -1785,7 +2165,7 @@ def append_clips(
     code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps)
     return control.perform(
         code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps),
-        channel, timeout=60.0 + 10.0 * len(rows))
+        channel, timeout=45.0 + 10.0 * len(rows))
 
 
 @tool(DESTRUCTIVE, title="Remove clips")
@@ -1918,7 +2298,8 @@ def _combine_same_frame(markers: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def add_quality_markers(
     path: Annotated[str, Field(description="The media file the spans come from.")],
     spans: Annotated[list[QualitySpanIn] | None, Field(description=(
-        "Spans from analyze_quality (start, end, kind, score). Omit to analyze path now."))] = None,
+        "Spans from analyze_quality (start, end, kind, score). Omit to analyze path now "
+        "(long files answer status 'running': call again with the same arguments)."))] = None,
     kinds: Annotated[list[QualityKind] | None, Field(description="Only these kinds; omit for all.")] = None,
     min_seconds: Annotated[float, Field(ge=0, description="Skip spans shorter than this.")] = 0.5,
     timeline_start_seconds: Annotated[float, Field(ge=0, description=(
@@ -1942,7 +2323,10 @@ def add_quality_markers(
     freeze Lavender, loud Red, quiet Sky.
     """
     if spans is None:
-        found, _meta = _quality_spans(path, kinds, min_seconds, 30.0, 0.5)
+        job = _quality_job(path, 30.0, 0.5, wait_seconds=ANALYSIS_WAIT)
+        if job["status"] == "running":
+            return _job_running(job, "analyzing quality", "add_quality_markers")
+        found = _filter_quality_spans(job["result"][0], kinds, min_seconds)
     else:
         wanted = set(kinds or QUALITY_MARKER_COLORS)
         found = [s for s in spans if s.kind in wanted and s.end - s.start >= min_seconds]
@@ -2253,6 +2637,9 @@ def run_lua(
     The escape hatch for anything the dedicated tools don't cover. It can change or delete
     anything in the project, so read state first, keep scripts small, and confirm
     destructive steps with the user. See get_workflow_guide('live-control') for the API.
+
+    A script that fails to run is a tool error. A script that runs and returns a table
+    comes back in `result`, including a table whose own `ok` is false.
     """
     if (code is None) == (snippet is None):
         raise ValueError("Pass exactly one of code or snippet.")
@@ -2262,7 +2649,10 @@ def run_lua(
         cs = console.status()
         raise bridge.BridgeNotRunning(bridge.status().detail + (
             f" Resolve's Console cannot be used either: {cs.detail}" if cs.automatic else ""))
-    out = {"channel": channel, **control.exec_live(channel, lua, timeout_seconds).to_dict()}
+    result = control.exec_live(channel, lua, timeout_seconds)
+    if not result.ok:
+        raise ToolError(result.error or "Lua failed inside Resolve.")
+    out = {"channel": channel, **result.to_dict()}
     hints = traps.hints_for_lua(lua) if code is not None else []
     if hints:
         out["known_traps"] = hints
@@ -2306,9 +2696,13 @@ def _ui_call(fn, *args) -> dict[str, Any]:
         return {"ok": False, "error": str(e),
                 "hint": "This needs DaVinci Resolve Studio. Tell the user, or do it another way."}
     except UIAutomationError as e:
-        from resolve_pilot.ui_automation.permissions import permission_hint
-        return {"ok": False, "error": str(e),
-                "hint": "If this is a permission error: " + permission_hint("Accessibility")}
+        msg = str(e)
+        out: dict[str, Any] = {"ok": False, "error": msg}
+        # TCC denial only. A missing menu or a bad key is not an Accessibility problem.
+        if any(token in msg for token in ("assistive access", "-25211", "-1719")):
+            from resolve_pilot.ui_automation.permissions import permission_hint
+            out["hint"] = "If this is a permission error: " + permission_hint("Accessibility")
+        return out
     if not isinstance(out, dict):
         return {"ok": True}
     if out.get("ok") is False and "Studio" in str(out.get("error", "")):
@@ -2449,7 +2843,7 @@ def add_title(
         lua_lib.snippet_add_title(text, start_seconds, duration_seconds, track, size,
                                   tuple(position) if position else None,
                                   tuple(color) if color else None, font, style),
-        None, channel, timeout=60.0)
+        None, channel, timeout=45.0)
 
 
 @tool(EDIT_RESOLVE, title="Checkpoints and project backup")
@@ -2529,7 +2923,7 @@ def grade_clips(
         out = control.perform(
             lua_lib.snippet_grade_clips(track, indices, slope, offset, power, saturation, node,
                                         copy_from, tmp if verify else None),
-            None, channel, timeout=60.0)
+            None, channel, timeout=45.0)
         if out.get("channel") == "manual" or not out.get("ok"):
             return out
         for row in out.get("clips", []):
@@ -2569,7 +2963,7 @@ def make_format_version(
     render with queue_render(format='mp4', codec='H264', width=..., height=...).
     """
     return control.perform(lua_lib.snippet_make_format_version(aspect, name, fill, width, height),
-                           None, channel, timeout=60.0)
+                           None, channel, timeout=45.0)
 
 
 @tool(EDIT_RESOLVE, title="Projects: list, open, create")
@@ -2640,6 +3034,7 @@ def timeline_frames(
     layout: Layout = "separate",
     width: FrameWidth = 640,
     channel: Channel = "auto",
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See the edit the way Resolve renders it: grades, LUTs, titles, effects, transitions.
 
@@ -2691,19 +3086,23 @@ def timeline_frames(
             header["note"] = ("Resolve wrote the very same picture for these pairs of positions "
                               "(indexes). That is right where the picture stands still; if it should "
                               "differ, Resolve had not drawn the new frame yet: ask for them again.")
-        return _frames_result(header, frames, labels, layout, folder)
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "timeline_frames")
+
+
+RENDER_STATUS_MAX_WAIT = 45.0   # per call, inside the 60 s tool timeout many MCP clients use
 
 
 @tool(READ, title="Render status")
 def render_status(
     wait_seconds: Annotated[float, Field(ge=0, le=3600, description=(
-        "Keep polling until Resolve stops rendering or this many seconds pass; 0 = just look."))] = 0.0,
+        "Keep polling until Resolve stops rendering or this many seconds pass (at most "
+        f"{RENDER_STATUS_MAX_WAIT:g} per call; call again while `done` is false); 0 = just look."))] = 0.0,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Render queue: every job's status, percent done and time left, and whether Resolve is
     rendering. Call after queue_render(start=true) to know when the file is ready."""
     import time
-    deadline = time.monotonic() + wait_seconds
+    deadline = time.monotonic() + min(wait_seconds, RENDER_STATUS_MAX_WAIT)
     while True:
         out = control.perform(lua_lib.snippet_render_status(),
                               lambda: _studio().render_jobs_status(), channel)
@@ -2720,6 +3119,7 @@ def screenshot_resolve(
     width: Annotated[int, Field(ge=320, le=3840, description="Downscale to this pixel width (never upscaled).")] = 1280,
     focus_first: Annotated[bool, Field(description=(
         "Bring Resolve to the front if none of its windows is on screen."))] = True,
+    keep_files: KeepFiles = False,
 ) -> CallToolResult:
     """See Resolve's UI: capture its main window as an image. macOS only.
 
@@ -2777,6 +3177,7 @@ def screenshot_resolve(
             # Screen points per returned pixel: x_screen = bounds.X + x_image * this.
             "points_per_pixel": round(float(bounds.get("Width", 0)) / returned[0], 4),
         }
+        _remember_frames(header, [final], "screenshot_resolve", keep_files)
         return _content(header, f"Resolve window '{window['name']}' ({returned[0]}x{returned[1]})", final)
 
 
@@ -2868,9 +3269,9 @@ _PLATFORM_NOTES = {
     "windows_linux": "No UI automation; the bridge covers live control on every OS.",
     "macos_permissions": "Accessibility (send_keystroke, menu_pick, open_ai_feature, page "
                          "shortcuts) and Screen Recording (screenshot_resolve). macOS checks them "
-                         "against the app responsible for this server: under Claude Desktop that is "
-                         "the Python interpreter (Python.app), not Claude. The tools' errors name "
-                         "the app to allow.",
+                         "against the app responsible for this server: the Python interpreter "
+                         "(Python.app) that launched it, not the client app. The tools' errors "
+                         "name the app to allow.",
 }
 
 
@@ -2878,7 +3279,10 @@ def capabilities() -> dict[str, Any]:
     """Which tool works on which channel, plus edition and OS notes (resolve://capabilities)."""
 
     tools: dict[str, Any] = {}
+    visible = _visible_tool_names()
     for name, (fn, ann) in _TOOLS.items():
+        if visible is not None and name not in visible:
+            continue
         hints = ann.model_dump(by_alias=True)
         if name in _TOOL_CHANNELS:
             channels = _TOOL_CHANNELS[name]
@@ -2928,10 +3332,12 @@ def _state_snapshot(timeout: float = STATE_TIMEOUT_SECONDS) -> dict[str, Any]:
         channel = control.choose_channel("auto")
         if channel == "manual":
             return {**not_connected, "channel": "manual", "bridge": bridge.status().detail}
-        if channel == "console":   # reading a resource must not bring Resolve to the front
+        # A resource read must not bring Resolve to the front. A quiet Console read
+        # does not, so query once that path is ready; otherwise leave Resolve alone.
+        if channel == "console" and not console._quiet.ready():
             return {"connected": True, "channel": "console",
-                    "next_steps": ["Call get_resolve_state: on this channel every read brings "
-                                   "Resolve to the front, so it is only done when asked for."]}
+                    "next_steps": ["Call get_resolve_state: a quiet Console read is not ready "
+                                   "yet, so this resource does not query Resolve."]}
         args = dict(include_clips=False, track_type="video", track_index=1, include_markers=False)
         out = control.perform(lua_lib.snippet_get_state(**args),
                               lambda: _studio().resolve_state(**args), channel, timeout=timeout)
@@ -2991,6 +3397,7 @@ def _register_resources() -> None:
                  mime_type="text/markdown")(guide)
 
 
+_install_toolset_filter()
 _register_resources()
 
 

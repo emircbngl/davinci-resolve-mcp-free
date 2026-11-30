@@ -66,11 +66,42 @@ def osascript(script: str, timeout: float = 15.0, on_stdin: bool = False) -> str
     return proc.stdout.strip()
 
 
-def is_resolve_running() -> bool:
-    out = osascript(
-        'tell application "System Events" to (name of processes) contains "Resolve"'
+def resolve_pid(*, fallback_pgrep: bool = True) -> int | None:
+    """PID of DaVinci Resolve on macOS without System Events TCC prompts, or None if closed."""
+    try:
+        proc = subprocess.run(
+            ["lsappinfo", "info", "-only", "pid", "-app", RESOLVE_BUNDLE_ID],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+        if proc.returncode == 0:
+            match = re.search(r'(?:"pid"|\bpid)\s*=\s*(\d+)', proc.stdout)
+            return int(match.group(1)) if match else None
+        err = proc.stderr.strip() or f"lsappinfo exited with {proc.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        err = str(e)
+    if not fallback_pgrep:
+        return None
+    try:
+        pg = subprocess.run(
+            ["pgrep", "-x", "Resolve"],
+            capture_output=True, text=True, timeout=2.0, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise UIAutomationError(f"Could not check whether Resolve is running ({err}; pgrep: {e})") from e
+    if pg.returncode == 0:
+        for line in pg.stdout.splitlines():
+            if line.strip().isdigit():
+                return int(line.strip())
+        return None
+    if pg.returncode == 1:
+        return None
+    raise UIAutomationError(
+        f"Could not check whether Resolve is running ({err}; pgrep exit {pg.returncode}: {pg.stderr.strip()})"
     )
-    return out.lower() == "true"
+
+
+def is_resolve_running() -> bool:
+    return resolve_pid() is not None
 
 
 def frontmost_bundle_id() -> str | None:
@@ -87,10 +118,13 @@ def frontmost_bundle_id() -> str | None:
                               capture_output=True, text=True, timeout=1.0, check=False)
         if info.returncode != 0:
             return None
-        bundle = re.search(r'"CFBundleIdentifier"="([^"]+)"', info.stdout)
+        bundle = re.search(r'(?:"CFBundleIdentifier"|\bbundleID)\s*=\s*"([^"]+)"', info.stdout)
         return bundle.group(1) if bundle else None
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+_last_activate_error: str | None = None
 
 
 def focus_resolve(wait: bool = True, timeout: float = 3.0, poll: float = 0.1) -> bool:
@@ -99,9 +133,12 @@ def focus_resolve(wait: bool = True, timeout: float = 3.0, poll: float = 0.1) ->
     Keystrokes and menu clicks go to whatever app is frontmost, so callers must not
     send them when this returns False (another app would receive them blind).
     """
+    global _last_activate_error
+    _last_activate_error = None
     try:
         osascript('tell application "DaVinci Resolve" to activate')
-    except UIAutomationError:
+    except UIAutomationError as e:
+        _last_activate_error = str(e)
         return False
     deadline = time.monotonic() + (max(0.0, timeout) if wait else 0.0)
     while True:
@@ -166,8 +203,12 @@ def send_keystroke(key: str, modifiers: str = "") -> None:
         if code is None:
             raise UIAutomationError(f"Unknown key name: {key}")
         cmd = f"key code {code}"
+    _last_activate_error = None
     if not focus_resolve():
-        raise UIAutomationError("DaVinci Resolve did not become frontmost; keystroke not sent.")
+        extra = (f" ({_last_activate_error})"
+                 if _last_activate_error and ("-1743" in _last_activate_error or "apple events" in _last_activate_error.lower())
+                 else "")
+        raise UIAutomationError("DaVinci Resolve did not become frontmost; keystroke not sent." + extra)
     # Scoped to Resolve's process so the keystroke cannot land in another app.
     script = f'''
 tell application "System Events"
@@ -206,8 +247,12 @@ def menu_pick(menu_path: list[str]) -> None:
     """
     if not menu_path:
         raise UIAutomationError("Empty menu path")
+    _last_activate_error = None
     if not focus_resolve():
-        raise UIAutomationError("DaVinci Resolve did not become frontmost; menu click not sent.")
+        extra = (f" ({_last_activate_error})"
+                 if _last_activate_error and ("-1743" in _last_activate_error or "apple events" in _last_activate_error.lower())
+                 else "")
+        raise UIAutomationError("DaVinci Resolve did not become frontmost; menu click not sent." + extra)
     path_quoted = [_as_quoted(_normalize_menu_label(m)) for m in menu_path]
     parts = [f'click menu bar item {path_quoted[0]} of menu bar 1']
     cur = f'menu bar item {path_quoted[0]} of menu bar 1'

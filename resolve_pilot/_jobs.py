@@ -14,10 +14,17 @@ _jobs: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
 
 
+def is_running(key: str) -> bool:
+    """Whether a background job for ``key`` is currently active or awaiting collection."""
+    with _lock:
+        return key in _jobs
+
+
 def run(key: str, work: Callable[[Callable[[int, int], None]], Any], wait_seconds: float) -> dict[str, Any]:
-    """``{"status": "done", "result": ...}`` or ``{"status": "running", "elapsed_seconds",
-    "progress"}``. `work(report)` runs once per key in a background thread and may call
-    ``report(done, total)``; an exception in it is raised to the caller that collects it."""
+    """``{"status": "done", "result": ...}`` or ``{"status": "running", "job_id",
+    "elapsed_seconds", "progress"}``. `work(report)` runs once per key in a background
+    thread and may call ``report(done, total)``; an exception in it is raised to the
+    caller that collects it."""
     with _lock:
         job = _jobs.get(key)
         if job is None:
@@ -35,7 +42,8 @@ def run(key: str, work: Callable[[Callable[[int, int], None]], Any], wait_second
 
             threading.Thread(target=target, name=f"job-{key}", daemon=True).start()
     if not job["done"].wait(timeout=max(0.0, wait_seconds)):
-        return {"status": "running", "elapsed_seconds": round(time.monotonic() - job["started"], 1),
+        return {"status": "running", "job_id": key,
+                "elapsed_seconds": round(time.monotonic() - job["started"], 1),
                 "progress": job["progress"]}
     with _lock:
         _jobs.pop(key, None)

@@ -138,6 +138,27 @@ def test_append_to_a_new_timeline_on_v2_at_a_record_position(live_bridge, files,
     current = bridge.exec_lua("return mock.project:GetCurrentTimeline():GetName()").result
     assert current == "Cut 2"  # made current even though the mock's CreateEmptyTimeline does not
 
+    # Resolve 21.2.0 Free refuses a fractional timelineFrameRate and leaves the project
+    # rate. Reporting success and appending anyway puts the clip on the wrong rate.
+    bridge.exec_lua("mock.reject_fractional_frame_rate = true")
+    refused = mcp_server.append_clips(
+        [clip(source=files["a.mov"], duration_seconds=1, media="video")],
+        new_timeline="NTSC", new_timeline_fps=23.976)
+    assert refused["ok"] is False, refused
+    assert refused["appended"] == 0 and "Nothing was appended" in refused["error"]
+    assert "23.976" in refused["error"] and "24" in refused["error"]
+    assert refused["timeline"]["created"] is True and refused["timeline"]["fps_applied"] is False
+    assert refused["timeline"]["requested_fps"] == pytest.approx(23.976)
+    assert refused["timeline"]["fps"] == 24
+    left = bridge.exec_lua(
+        "local t for i = 1, mock.project:GetTimelineCount() do "
+        "local x = mock.project:GetTimelineByIndex(i) "
+        "if x:GetName() == 'NTSC' then t = x end end "
+        "return {endf = t:GetEndFrame(), start = t:GetStartFrame(), "
+        "current = mock.project:GetCurrentTimeline():GetName()}").result
+    assert left["endf"] == left["start"] and left["current"] == "Cut 2"
+    bridge.exec_lua("mock.reject_fractional_frame_rate = false")
+
     clash = mcp_server.append_clips(new_timeline="Cut 2")
     assert clash["ok"] is False and "already exists" in clash["error"]
     empty = mcp_server.append_clips(new_timeline="Empty")
@@ -386,6 +407,51 @@ def _shape(value):
 
 
 @needs_luajit
+def test_studio_append_trusts_a_true_set_when_the_rate_is_not_echoed(monkeypatch):
+    """The Python fake's GetSetting stays "". A true SetSetting is still success."""
+    project = _Project()
+    monkeypatch.setattr(actions, "_current_project", lambda: project)
+    out = actions.append_clips([], new_timeline="Cut 2", new_timeline_fps=25)
+    assert out["ok"] is True, out
+    assert out["timeline"]["fps_applied"] is True and out["appended"] == 0
+
+
+def test_studio_append_refuses_a_rate_resolve_does_not_keep(monkeypatch):
+    project = _Project()
+
+    class _Rated(_Timeline):
+        def __init__(self, name):
+            super().__init__(name)
+            self.settings: dict[str, str] = {}
+
+        def GetSetting(self, key):
+            return self.settings.get(key, "")
+
+        def SetSetting(self, key, value):
+            if key == "timelineFrameRate" and "." in str(value):
+                return False
+            self.settings[key] = str(value)
+            return True
+
+    def create(name):
+        tl = _Rated(name)
+        project.timelines.append(tl)
+        return tl
+
+    project.pool.CreateEmptyTimeline = create  # type: ignore[method-assign]
+    monkeypatch.setattr(actions, "_current_project", lambda: project)
+    refused = actions.append_clips([], new_timeline="NTSC", new_timeline_fps=23.976)
+    assert refused["ok"] is False and refused["appended"] == 0
+    assert "23.976" in refused["error"] and "24" in refused["error"]
+    assert "Nothing was appended" in refused["error"]
+    assert project.timelines[-1].GetName() == "NTSC"
+    assert project.timelines[-1].GetItemListInTrack("video", 1) == []
+    assert project.current.GetName() == "Main"
+    kept = actions.append_clips([], new_timeline="PAL", new_timeline_fps=25)
+    assert kept["ok"] is True and kept["timeline"]["fps"] == 25
+    assert kept["timeline"]["fps_applied"] is True
+
+
 def test_studio_twins_answer_in_the_same_shape(live_bridge, files, no_studio, monkeypatch):
     clip = {"path": files["a.mov"], "in_seconds": 1, "duration_seconds": 2, "track": 2}
     rows = lua.normalize_clips([clip])
@@ -416,3 +482,147 @@ def test_studio_twins_answer_in_the_same_shape(live_bridge, files, no_studio, mo
     assert _shape(st_imp) == _shape(lua_imp)
     assert _shape(st_app) == _shape(lua_app)
     assert _shape(st_rm) == _shape(lua_rm)
+
+
+def test_studio_render_does_not_queue_when_resolve_refuses(monkeypatch):
+    class Project:
+        def __init__(self, preset_ok=True, settings_ok=True):
+            self.preset_ok, self.settings_ok, self.jobs = preset_ok, settings_ok, []
+
+        def LoadRenderPreset(self, name):
+            return self.preset_ok
+
+        def GetRenderPresetList(self):
+            return ["H.264 Master"]
+
+        def SetRenderSettings(self, settings):
+            return self.settings_ok
+
+        def AddRenderJob(self):
+            self.jobs.append("job-1")
+            return "job-1"
+
+        def GetCurrentTimeline(self):
+            return Timeline()
+
+        def GetSetting(self, key):
+            return "24"
+
+    class Timeline:
+        def GetName(self):
+            return "Main"
+
+    refused = Project(preset_ok=False)
+    monkeypatch.setattr(actions, "_current_project", lambda: refused)
+    monkeypatch.setattr(actions, "_current_timeline", lambda: Timeline())
+    assert actions.queue_render_job(preset="Nope") is None and refused.jobs == []
+    preset = actions.render_current_timeline(preset="Nope")
+    assert preset["ok"] is False and "preset" in preset["error"].lower() and refused.jobs == []
+
+    blocked = Project(settings_ok=False)
+    monkeypatch.setattr(actions, "_current_project", lambda: blocked)
+    assert actions.queue_render_job() is None and blocked.jobs == []
+    settings = actions.render_current_timeline()
+    assert settings["ok"] is False and "settings" in settings["error"].lower() and blocked.jobs == []
+
+
+def test_studio_replace_does_not_append_when_captions_stay(monkeypatch, tmp_path):
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+
+    class Caption:
+        def __init__(self, name):
+            self.name = name
+
+        def GetName(self):
+            return self.name
+
+        def GetStart(self):
+            return 86400
+
+        def GetEnd(self):
+            return 86500
+
+    class Timeline:
+        def __init__(self):
+            self.subs = [Caption("old")]
+            self.appended = 0
+
+        def GetSetting(self, key):
+            return ""
+
+        def GetName(self):
+            return "Main"
+
+        def GetTrackCount(self, kind):
+            return 1
+
+        def GetItemListInTrack(self, kind, index):
+            return list(self.subs)
+
+        def DeleteClips(self, items, ripple):
+            return False
+
+        def GetCurrentTimecode(self):
+            return "01:00:00:00"
+
+        def GetStartTimecode(self):
+            return "01:00:00:00"
+
+        def SetCurrentTimecode(self, timecode):
+            return True
+
+        def GetStartFrame(self):
+            return 86400
+
+    class PoolItem:
+        def GetClipProperty(self, key):
+            return "Subtitle" if key == "Type" else str(srt)
+
+        def GetName(self):
+            return "a.srt"
+
+    timeline = Timeline()
+
+    class Pool:
+        def GetRootFolder(self):
+            return Folder()
+
+        def ImportMedia(self, paths):
+            return [PoolItem()]
+
+        def AppendToTimeline(self, clips):
+            timeline.appended += 1
+            timeline.subs.append(Caption("new"))
+            return clips
+
+    class Folder:
+        def GetClipList(self):
+            return []
+
+        def GetSubFolderList(self):
+            return []
+
+    class Project:
+        def GetMediaPool(self):
+            return Pool()
+
+        def GetSetting(self, key):
+            return "24"
+
+        def GetCurrentTimeline(self):
+            return timeline
+
+    class Resolve:
+        def GetCurrentPage(self):
+            return "edit"
+
+        def OpenPage(self, page):
+            return True
+
+    monkeypatch.setattr(actions, "_current_project", lambda: Project())
+    monkeypatch.setattr(actions, "_current_timeline", lambda: timeline)
+    monkeypatch.setattr(actions, "get_resolve", lambda: Resolve())
+    out = actions.add_subtitles(str(srt.resolve()), replace=True)
+    assert out["ok"] is False and "could not be cleared" in out["error"]
+    assert timeline.appended == 0 and len(timeline.subs) == 1

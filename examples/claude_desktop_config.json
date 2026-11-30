@@ -1,5 +1,5 @@
 {
-  "_comment": "Drop this into ~/Library/Application Support/Claude/claude_desktop_config.json, merging with any servers you already have. Replace the absolute path with yours.",
+  "_comment": "Merge into ~/Library/Application Support/Claude/claude_desktop_config.json (macOS), %APPDATA%\\Claude\\claude_desktop_config.json (Windows, using .venv\\Scripts\\resolve-pilot.exe), or ~/.config/Claude/claude_desktop_config.json (Linux). Replace the absolute path with yours. Optional env: set RESOLVE_PILOT_TOOLSET to core for 15 tools, or omit it (full, all 52). This file is strict JSON, so add the key under env only if you want it.",
   "mcpServers": {
     "resolve-pilot": {
       "command": "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",

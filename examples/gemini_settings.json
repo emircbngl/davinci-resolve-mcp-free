@@ -1,0 +1,11 @@
+{
+  "_comment": "Merge into ~/.gemini/settings.json or project .gemini/settings.json. Optional env: set RESOLVE_PILOT_TOOLSET to core for 15 tools, or omit it (full, all 52). Strict JSON: add the key under env only if you want it.",
+  "mcpServers": {
+    "resolve-pilot": {
+      "command": "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "args": [],
+      "env": {},
+      "timeout": 300000
+    }
+  }
+}
