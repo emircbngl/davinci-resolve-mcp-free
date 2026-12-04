@@ -153,6 +153,32 @@ def test_the_bridge_note_follows_the_reported_21_1_patch_releases(monkeypatch):
         assert "resolve_note" not in setup and "bridge_can_start" not in setup
 
 
+def test_resolve_from_the_app_store_starts_the_bridge_from_its_console(monkeypatch):
+    # Measured on 20.3.2 Free from the Mac App Store: its Workspace > Scripts lists only
+    # scripts inside its container, and dofile(...) in its Console starts the bridge.
+    from resolve_pilot import bridge, control, mcp_server
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "Free edition"))
+    assert not bridge.status().running
+    monkeypatch.setattr(mcp_server, "_resolve_app", lambda: ("20.3.2", False, True))
+
+    status = mcp_server.resolve_pilot_status()
+    told = status["next_steps"]
+    assert status["resolve_version"] == "20.3.2" and status["resolve_app_store"] is True
+    assert not any("click Workspace > Scripts" in s for s in told)
+    assert any("Mac App Store" in s and "console_command" in s for s in told)
+
+    setup = mcp_server.setup_bridge("install")
+    assert setup["bridge_can_start"] is True
+    assert "Mac App Store" in setup["resolve_note"] and setup["console_command"].startswith("dofile(")
+
+    # Blackmagic's download of the same version: the menu as before, no note.
+    monkeypatch.setattr(mcp_server, "_resolve_app", lambda: ("20.3.2", False, False))
+    status = mcp_server.resolve_pilot_status()
+    assert status["resolve_app_store"] is False
+    assert any("click Workspace > Scripts" in s for s in status["next_steps"])
+    assert "resolve_note" not in mcp_server.setup_bridge("install")
+
+
 def test_explicit_paths_are_not_overwritten_without_consent(tmp_path):
     mine = tmp_path / "talk.en.srt"
     mine.write_text("hand-made")

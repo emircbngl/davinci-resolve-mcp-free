@@ -32,9 +32,12 @@ def _r20(channel: str, scope: str = "") -> LiveCheck:
 
 
 LIVE: dict[str, LiveCheck] = {
-    "resolve_pilot_status": _r20("bridge", "channel switches from manual to bridge"),
+    "resolve_pilot_status": _r20("bridge", "channel switches from manual to bridge; 20.3.2 from the "
+                                           "Mac App Store found as such"),
     "setup_bridge": _r20("bridge", "install into Workspace › Scripts, status; start with the bridge "
-                                   "already running and from a closed Resolve (the menu click: tests only)"),
+                                   "already running and from a closed Resolve (the menu click: tests only); "
+                                   "on 20.3.2 from the Mac App Store, start hands back the Console's "
+                                   "dofile line, and that line starts the bridge"),
     "run_lua": _r20("bridge", "results and errors; `return _G` does not hang. print capture and "
                               "request globals were reworked since, not re-run yet"),
     "get_resolve_state": _r20("bridge"),
@@ -72,7 +75,9 @@ LIVE: dict[str, LiveCheck] = {
     "set_tracks": _r20("bridge", "rename, lock, add"),
     "export_timeline": _r20("bridge", "FCPXML, EDL, OTIO, DRT, AAF, CSV"),
     "screenshot_resolve": _r20("macos_ui"),
-    "menu_pick": _r20("macos_ui", "Workspace › Scripts › ResolvePilotBridge"),
+    "menu_pick": _r20("macos_ui", "Workspace › Scripts › ResolvePilotBridge; Workspace › Console on "
+                                  "20.3.2 from the Mac App Store in Spanish (clicked as Área de "
+                                  "trabajo › Consola de comandos)"),
     "export_fcpxml": _r20("file import", "imported with import_timeline: clips, dissolves, the "
                                          "music bed on its own audio track; a 198-clip cut of 10 "
                                          "phone clips frame for frame, turned sources arriving "

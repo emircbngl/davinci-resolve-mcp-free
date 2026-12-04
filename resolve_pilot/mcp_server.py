@@ -328,14 +328,28 @@ _resolve_app = resolve_app.installed
 _version_at_least = resolve_app.version_at_least
 
 
-def _bridge_on_this_resolve(resolve_version: str | None, studio: bool) -> tuple[bool, str | None]:
+def _app_store_note(resolve_version: str | None) -> str:
+    return (
+        f"DaVinci Resolve {resolve_version or ''} from the Mac App Store: it runs sandboxed, and its "
+        "Workspace > Scripts lists only scripts inside its own container, so the bridge that "
+        "setup_bridge installs is not listed there. Have the user open Workspace > Console, pick "
+        "the Lua tab, paste setup_bridge's console_command (dofile) and press Enter; the bridge "
+        "then runs as usual (measured on 20.3.2 Free from the App Store, whose Lua could read and "
+        "write the bridge folder). If the bridge says it cannot write its folder, pass "
+        "channel='console' to the tools instead.")
+
+
+def _bridge_on_this_resolve(resolve_version: str | None, studio: bool,
+                            app_store: bool = False) -> tuple[bool, str | None]:
     """(whether the bridge can start, what to tell the user) for the installed Resolve.
 
     Free 21.1 restricts Console Lua, and each patch release so far took more away. 21.1.x
     is from user reports; 21.2.0 Free was measured by the maintainer (resolve://traps).
+    The Mac App Store build does not list the installed bridge in Workspace > Scripts; it is
+    started from the Console there (measured on 20.3.2 Free).
     """
     if studio or not _version_at_least(resolve_version, 21, 1):
-        return True, None
+        return True, (_app_store_note(resolve_version) if app_store else None)
     if not resolve_app.file_bridge_possible(resolve_version, studio):
         return False, (
             f"Resolve {resolve_version} Free: the bridge cannot start. Workspace > Scripts entries "
@@ -372,19 +386,21 @@ def resolve_pilot_status() -> dict[str, Any]:
     except PackageNotFoundError:
         sdk = None
 
-    resolve_version, studio_app = _resolve_app()
+    resolve_version, studio_app, *more = _resolve_app()
+    app_store = bool(more and more[0])
     next_steps: list[str] = []
     if not has_ffmpeg:
         next_steps.append("Install ffmpeg (macOS: brew install ffmpeg, Windows: winget install ffmpeg, "
                           "Linux: apt install ffmpeg); media analysis and frames need it.")
     if channel == "manual":
-        can_start, note = _bridge_on_this_resolve(resolve_version, studio_app)
+        can_start, note = _bridge_on_this_resolve(resolve_version, studio_app, app_store)
         if can_start:
+            start_it = ("start it from Workspace > Console as the next step says" if app_store else
+                        "ask the user to click Workspace > Scripts > ResolvePilotBridge in Resolve")
             next_steps.append(
                 "No live connection to Resolve. For hands-free control (works in Resolve Free): call "
-                "setup_bridge(action='install'), then ask the user to click Workspace > Scripts > "
-                "ResolvePilotBridge in Resolve. Until then Resolve actions return Lua for the user "
-                "to paste.")
+                f"setup_bridge(action='install'), then {start_it}. Until then Resolve actions "
+                "return Lua for the user to paste.")
         if note:
             next_steps.append(note)
         if cs.automatic and not cs.usable:
@@ -411,6 +427,7 @@ def resolve_pilot_status() -> dict[str, Any]:
         "ffmpeg": has_ffmpeg,
         "resolve_running": _resolve_running(),
         "resolve_version": resolve_version,
+        "resolve_app_store": app_store,
         "channel": channel,
         "studio_api": {"available": studio_ok, "detail": studio_detail},
         "bridge": br.to_dict(),
@@ -569,12 +586,19 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
             out["left_for_user"] = ["Resolve was started but is not up yet. Call "
                                     "setup_bridge(action='start') again in a moment."]
             return out
-    can_start, note = _bridge_on_this_resolve(*_resolve_app())
+    installed = _resolve_app()
+    can_start, note = _bridge_on_this_resolve(*installed)
     if note:
         out["resolve_note"] = note
     if not can_start:
         out["bridge_can_start"] = False
         return _start_console(out, deadline)
+    if len(installed) > 2 and installed[2]:   # App Store: the bridge is not in its Scripts menu
+        out["left_for_user"] = [
+            "In Resolve open Workspace > Console (Área de trabajo > Consola de comandos in Spanish), "
+            f"pick the Lua tab, paste dofile({lua_lib.lua_string(out['installed'])}) and press "
+            "Enter. Resolve from the Mac App Store does not list the bridge in Workspace > Scripts."]
+        return out
     if not _platform_supports_ui():
         out["left_for_user"] = [_CLICK_IT + " (Clicking it for the user is macOS only.)"]
         return out

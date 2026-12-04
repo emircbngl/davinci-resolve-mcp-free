@@ -17,6 +17,23 @@ from typing import Literal
 
 Page = Literal["media", "cut", "edit", "fusion", "color", "fairlight", "deliver"]
 RESOLVE_BUNDLE_ID = "com.blackmagic-design.DaVinciResolve"
+# Resolve Free from the Mac App Store has an id of its own (measured on 20.3.2).
+RESOLVE_BUNDLE_IDS = (RESOLVE_BUNDLE_ID, "com.blackmagic-design.DaVinciResolveLite")
+
+
+def is_resolve(bundle_id: str | None) -> bool:
+    """Whether `bundle_id` is DaVinci Resolve (Blackmagic's download or the App Store's)."""
+    return bundle_id in RESOLVE_BUNDLE_IDS
+
+
+# Resolve's menus follow its own language setting (Preferences > User > UI Settings), not
+# the Mac's. The titles resolve-pilot clicks, by their English name, in the other languages
+# measured so far. Add a language only after reading its titles from a real Resolve.
+MENU_TITLES: dict[str, dict[str, str]] = {
+    # Spanish, 20.3.2 Free (Mac App Store)
+    "es": {"Workspace": "Área de trabajo", "Scripts": "Secuencias de comandos",
+           "Console": "Consola de comandos"},
+}
 
 _PAGE_SHORTCUTS: dict[Page, tuple[str, str]] = {
     # (key, modifiers) — Resolve default page shortcuts. User-customized keymaps
@@ -105,7 +122,7 @@ def focus_resolve(wait: bool = True, timeout: float = 3.0, poll: float = 0.1) ->
         return False
     deadline = time.monotonic() + (max(0.0, timeout) if wait else 0.0)
     while True:
-        if frontmost_bundle_id() == RESOLVE_BUNDLE_ID:
+        if is_resolve(frontmost_bundle_id()):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -195,11 +212,44 @@ def _normalize_menu_label(label: str) -> str:
     return label
 
 
+def menu_paths(menu_path: list[str]) -> list[list[str]]:
+    """`menu_path` as Resolve shows it in each language of MENU_TITLES, English first."""
+    paths = [list(menu_path)]
+    for titles in MENU_TITLES.values():
+        translated = [titles.get(title, title) for title in menu_path]
+        if translated not in paths:
+            paths.append(translated)
+    return paths
+
+
+def menu_bar_titles() -> list[str]:
+    """The titles in Resolve's menu bar, in the language it shows them."""
+    return osascript(
+        'set AppleScript\'s text item delimiters to linefeed\n'
+        'tell application "System Events" to tell process "Resolve"\n'
+        '    return (name of every menu bar item of menu bar 1) as text\n'
+        'end tell').split("\n")
+
+
+def localize_menu_path(menu_path: list[str]) -> list[str]:
+    """`menu_path` in the language of Resolve's menus. A path with no title in MENU_TITLES
+    comes back as it is, without asking Resolve."""
+    paths = menu_paths(menu_path)
+    if len(paths) > 1:
+        bar = set(menu_bar_titles())
+        for path in paths:
+            if path[0] in bar:
+                return path
+    return list(menu_path)
+
+
 def menu_pick(menu_path: list[str]) -> None:
     """Click a menu item by path, e.g. ['File', 'Import', 'Timeline...'].
 
-    A trailing '...' is matched against Resolve's '…'. Uses System Events
-    accessibility. Requires Accessibility permission.
+    A trailing '...' is matched against Resolve's '…'. Titles in MENU_TITLES may be given
+    in English whatever language Resolve shows (['Workspace', 'Console'] also opens
+    Área de trabajo > Consola de comandos). Uses System Events accessibility. Requires
+    Accessibility permission.
 
     Raises StudioOnlyFeature (after dismissing the dialog) when Resolve Free
     responds with its upgrade-to-Studio message.
@@ -208,6 +258,7 @@ def menu_pick(menu_path: list[str]) -> None:
         raise UIAutomationError("Empty menu path")
     if not focus_resolve():
         raise UIAutomationError("DaVinci Resolve did not become frontmost; menu click not sent.")
+    menu_path = localize_menu_path(menu_path)
     path_quoted = [_as_quoted(_normalize_menu_label(m)) for m in menu_path]
     parts = [f'click menu bar item {path_quoted[0]} of menu bar 1']
     cur = f'menu bar item {path_quoted[0]} of menu bar 1'

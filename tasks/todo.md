@@ -746,3 +746,56 @@ Not done, not verified:
 - While a call runs the Console has Resolve's keyboard focus. A user editing in Resolve at
   that moment types into the Console; the guide tells the agent to say so.
 - A server killed with a signal does not give the front back (only a normal exit does).
+
+# Unreleased — Resolve from the Mac App Store, menus in Spanish
+
+Found while installing the bridge on 20.3.2 Free from the Mac App Store, interface in
+Spanish: no version reported, the bridge missing from Workspace > Scripts, and every menu
+click by English name failing.
+
+## Plan
+
+- [x] Detection: look in `/Applications/DaVinci Resolve.app` (and Studio) after the
+      installer's folder; `installed()` returns `(version, studio, app_store)`, App Store =
+      `Contents/_MASReceipt`.
+- [x] Status and `setup_bridge`: on the App Store build, say to start the bridge from
+      Workspace > Console with `console_command`; `start` does not click the menu there.
+- [x] Bundle id `com.blackmagic-design.DaVinciResolveLite` counts as Resolve in front
+      (found while implementing: every click stopped at "did not become frontmost").
+- [x] Menus in Spanish: `localize_menu_path` for `menu_pick`; the console channel opens
+      the Console with either title and says NOCONSOLE when it cannot.
+- [x] Tests: installed(), status, start, localization, console opening.
+- [x] Docs: traps `mac-app-store-scripts-in-container` and `menus-in-resolves-language`,
+      README requirement line, CHANGELOG.
+- [x] ruff + pytest.
+- [x] Live, on the user's Resolve, without touching clips.
+
+## Review
+
+Version 0.3.3, not "Unreleased": `test_every_place_names_the_same_version` wants the first
+CHANGELOG heading to be the package version, as every earlier fix set did.
+
+ruff clean; pytest 425 passed, 133 skipped (the LuaJIT ones: no `luajit` here).
+
+Live on 20.3.2 Free from the Mac App Store, in Spanish, no clip touched:
+- `installed()` gives `('20.3.2', False, True)`; `resolve_pilot_status` the version,
+  `resolve_app_store: true` and the Console note, no "click Workspace > Scripts".
+- `localize_menu_path` against Resolve's real menu bar: Workspace > Console gives
+  Área de trabajo > Consola de comandos, and the bridge's menu path is translated too.
+- `setup_bridge start` with the bridge stopped: 0.25 s, no click, the `dofile` line in
+  `left_for_user` (it used to try a menu item that is not there for 90 s). The bridge
+  script was rewritten as 0.3.3.
+
+First try with the screen locked (loginwindow in front, System Events saw no Resolve
+window): the console request ended "did not stay in front" after 30 s with nothing typed, as
+it would with any version. Unlocked, the same day:
+- `menu_pick(["Workspace", "Console"])` with the Console closed opened it (2.3 s).
+- Console closed again, then `console.exec_lua`: Resolve came forward, the Console was
+  opened through Área de trabajo > Consola de comandos, the answer came in 1.9 s (project,
+  timeline, 20.3.2.9); the next call took 0.02 s in the background; Claude back in front.
+- The bridge's `dofile` typed through the console channel with Resolve in the background
+  started the bridge (0.3.3, heartbeat after 1 s); `resolve_pilot_status` says channel
+  bridge, and a read through it answered in 0.17 s. Left running.
+
+Left as it was: the bridge's not-running hint (client.py) still names Workspace > Scripts
+first; its second way, the Console, is the one that works on the App Store build.
