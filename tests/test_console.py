@@ -994,3 +994,53 @@ def test_status_says_what_is_missing_for_the_console(monkeypatch):
     assert any("Console channel is not usable yet" in s and "Accessibility" in s for s in st["next_steps"])
     with pytest.raises(bridge.BridgeNotRunning, match="Console cannot be used either"):
         mcp_server.run_lua(code="return 1")
+
+
+def test_read_only_console_failure_resets_and_retries_once(monkeypatch):
+    calls = []
+    def execute(code, timeout):
+        calls.append(code)
+        if len(calls) == 1:
+            raise console.ConsoleError("Console window closed")
+        return bridge.BridgeResult(True, 42, None, "", 0)
+    monkeypatch.setattr(console, "exec_lua", execute)
+    monkeypatch.setattr(console, "reset_console", lambda: calls.append("reset"))
+    token = control.READ_ONLY_REQUEST.set(True)
+    try:
+        assert control.exec_live("console", "return 42", 1).result == 42
+    finally:
+        control.READ_ONLY_REQUEST.reset(token)
+    assert calls == ["return 42", "reset", "return 42"]
+
+
+def test_edit_console_failure_never_retries(monkeypatch):
+    calls = []
+    def execute(code, timeout):
+        calls.append(code)
+        raise console.ConsoleError("request may have run")
+    monkeypatch.setattr(console, "exec_lua", execute)
+    monkeypatch.setattr(console, "reset_console", lambda: calls.append("reset"))
+    with pytest.raises(console.ConsoleError):
+        control.exec_live("console", "change timeline", 1)
+    assert calls == ["change timeline"]
+
+
+def test_reset_window_reopens_clears_and_checks_lua(con, monkeypatch):
+    monkeypatch.setattr(console.applescript, "osascript", lambda *a, **k: "123,100,200")
+    clicks = []
+    monkeypatch.setattr(console.keys, "click_at", lambda pid, x, y: clicks.append((pid, x, y)) or True)
+    con.output = ""
+    con.front = RESOLVE_BUNDLE_ID
+    monkeypatch.setattr(con.quiet, "forget", lambda: None, raising=False)
+    assert console.reset_console()["language"] == "Lua"
+    assert clicks == [(123, 136, 278)]
+
+
+def test_reset_window_reports_clear_failure(con, monkeypatch):
+    monkeypatch.setattr(console.applescript, "osascript", lambda *a, **k: "123,100,200")
+    monkeypatch.setattr(console.keys, "click_at", lambda *a: True)
+    con.front = RESOLVE_BUNDLE_ID
+    con.output = "old content"
+    monkeypatch.setattr(con.quiet, "forget", lambda: None, raising=False)
+    with pytest.raises(console.ConsoleUnavailable, match="could not be verified clear"):
+        console.reset_console()

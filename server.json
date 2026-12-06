@@ -7,12 +7,12 @@
     "url": "https://github.com/emircbngl/davinci-resolve-mcp-free",
     "source": "github"
   },
-  "version": "0.3.2",
+  "version": "0.5.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "davinci-resolve-mcp-free",
-      "version": "0.3.2",
+      "version": "0.5.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
