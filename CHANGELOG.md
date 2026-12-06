@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+- `move_clips` and `ripple_shift(from_seconds, by_seconds, tracks)`: re-lay media-backed clips (delete + append at the new position) with a dry-run report by default, automatic checkpoint creation before acting (`confirm=true`), property carry-over (zoom, pan, crop, opacity, clip colour, enabled), explicit loss reporting (grades, OFX, transitions, volume, keyframes), and refusal of tracks holding titles or generators unless `skip_titles_and_generators=true`. Covered by mock-Resolve tests; live 21.2.1 timeline check still needed.
+- `duplicate_title(track, index, at_seconds, to_track)`: duplicate a Text+ title via a scratch timeline + compound clip (reusing `add_title`'s builder) or reuse an existing compound-clip title onto a free track above V1. Covered by mock-Resolve tests; live 21.2.1 timeline check still needed.
+
+### Notes
+- FCPXML overlay transitions (`add_transitions`) were not added: live testing whether Resolve 21.2.1 Free preserves Cross Dissolves on imported FCPXML was blocked in the worker environment (`osascript` `-1743` System Events authorization) and still needs a hand test in Resolve.
+
+## 0.4.0
+
+### Added
+- Local ffmpeg loudness measurement, dialogue preparation, optional sidechain music ducking and blurred image/video backgrounds.
+- A capabilities and limitations guide separating live 21.2.1 checks from untested functionality.
+
+### Changed
+- Append without a record position uses the requested track's last actual end; `close_gaps` can join explicitly adjacent clips at the previous clip's measured end. These changes need a live Resolve timeline test.
+- A two-second synthetic video with a keyframed scripted Blur rendered correctly on Resolve 21.2.1.7 Free; the scratch project and render job were deleted afterward.
+- `reset_console` reopens and clears the Console and checks Lua; read-only calls retry once after a reset, while edits are never automatically repeated. The reset action still needs a live permission-enabled test.
+- Resolve 21.2.1 exposes no `GetRenderSettings` and a saved preset did not restore the changed output size. Render operations reset dimensions and frame rate to the current timeline and restore the prior format and codec when readable, reporting the result; `queue_render(cleanup_after_render=true, start=true)` waits and deletes only its completed job, while normal queueing leaves jobs in place. A 640×360 scratch render was reset to 1920×1080 and its job deleted on 21.2.1 Free.
+
+### Resolve 21.2.1 Free live check (macOS)
+- Console channel returned version 21.2.1.7, project list and an empty scratch project state. The scratch project was closed and deleted after testing.
+- Console Lua had no io, ffi, require, dofile, package, os.execute, bmd.readfile or bmd.writefile; the file bridge requires io or ffi, so its backend cannot run in that environment. The bridge itself was not started, and other versions remain assumptions based on their own evidence.
+- A synthetic portrait video on a scratch timeline rendered a scripted MediaIn → Blur (XBlurSize 50) → MediaOut comp in an exported frame; visual comparison with the original frame showed strong blur. This is one still-export test, not a full render or a test of the previous project's specific comp and keyframes.
+- Audio clip GetProperty("Volume") and SetProperty("Volume", -6) returned false. Locally generated dialogue and ducked-music WAVs and blurred PNG and MP4 backgrounds all imported into the scratch media pool; timeline playback and sound quality were not checked.
+
 ## 0.3.2
 
 ### Changed

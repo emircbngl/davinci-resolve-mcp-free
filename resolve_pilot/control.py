@@ -15,10 +15,13 @@ reports results in the same dict shape, tagged with ``channel``.
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from typing import Any, Callable
 
 from resolve_pilot import bridge
 from resolve_pilot.bridge import BridgeError, BridgeResult, console
+
+READ_ONLY_REQUEST: ContextVar[bool] = ContextVar("read_only_request", default=False)
 
 CHANNELS = ("auto", "studio", "bridge", "console", "manual")
 
@@ -88,7 +91,13 @@ def choose_channel(prefer: str = "auto", studio_supported: bool = True) -> str:
 def exec_live(channel: str, lua_code: str, timeout: float) -> BridgeResult:
     """Run Lua inside Resolve on a channel that carries Lua live ("bridge" or "console")."""
     if channel == "console":
-        return console.exec_lua(lua_code, timeout=timeout)
+        try:
+            return console.exec_lua(lua_code, timeout=timeout)
+        except console.ConsoleError:
+            if not READ_ONLY_REQUEST.get():
+                raise
+            console.reset_console()
+            return console.exec_lua(lua_code, timeout=timeout)
     return bridge.exec_lua(lua_code, timeout=timeout)
 
 

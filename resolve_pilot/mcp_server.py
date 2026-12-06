@@ -56,6 +56,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from resolve_pilot import __version__, _jobs, analyzers, bridge, control, luts, resolve_app, traps, verified
 from resolve_pilot.bridge import console
+from resolve_pilot.analyzers import audio_mix, background
 from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
 from resolve_pilot._paths import state_dir
@@ -138,6 +139,8 @@ big rebuilds) call checkpoint(action='save'); the API has no undo. Titles: \
 add_title overlays Text+ on a track above V1; never insert titles any other way, as Resolve's \
 own title insert splits and ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
+
+On Resolve 21.2.1 Free, the file bridge is unavailable and clip Volume cannot be set. A scripted keyframed Blur rendered in a short scratch test; other Fusion effects remain unverified. See docs/capabilities-and-limitations.md.
 
 Conventions: times are seconds unless a parameter says frames. Marker positions can be given \
 in seconds; Resolve converts them with the timeline's real frame rate. Paths must be absolute \
@@ -251,12 +254,16 @@ def tool(annotations: ToolAnnotations, title: str | None = None):
 
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
+            token = control.READ_ONLY_REQUEST.set(bool(
+                annotations.model_dump(by_alias=True).get("readOnlyHint")))
             try:
                 return fn(*args, **kwargs)
             except ToolError:
                 raise
             except Exception as e:
                 raise ToolError(_explain(e)) from e
+            finally:
+                control.READ_ONLY_REQUEST.reset(token)
 
         mcp.tool(title=title, annotations=annotations)(wrapper)
         _compact_registered(fn.__name__)
@@ -340,7 +347,7 @@ def _bridge_on_this_resolve(resolve_version: str | None, studio: bool) -> tuple[
         return False, (
             f"Resolve {resolve_version} Free: the bridge cannot start. Workspace > Scripts entries "
             "start nothing, and the Console's Lua cannot reach files: io, ffi, dofile, require and "
-            "the bmd file, clipboard and process functions are gone (measured on 21.2.0 Free; "
+            "bmd readfile/writefile and other file access functions are absent (measured on 21.2.1 and 21.2.0 Free; "
             "reported on 21.1.2). On macOS the tools reach Resolve through its Console window "
             "instead (channel 'console', measured on 21.2.0 Free): the server types the Lua into "
             "Workspace > Console and reads the answer, with Resolve left in the background. "
@@ -634,6 +641,15 @@ def _start_console(out: dict[str, Any], deadline: float) -> dict[str, Any]:
     return out
 
 
+@tool(EDIT_RESOLVE, title="Reset Resolve console")
+def reset_console() -> dict[str, Any]:
+    """Reopen and clear Resolve's Console on macOS and verify that Lua responds.
+
+    Brings Resolve to the front briefly. Requires Accessibility and Automation permission.
+    """
+    return console.reset_console()
+
+
 # ────────────────────────────────────────────────────────────────────────────
 # Media analysis
 # ────────────────────────────────────────────────────────────────────────────
@@ -645,6 +661,46 @@ def probe_media(path: str) -> dict[str, Any]:
     Use this first whenever you need to know what you're working with.
     """
     return analyzers.probe_media(path).to_dict()
+
+
+@tool(READ, title="Measure loudness")
+def measure_loudness(path: str) -> dict[str, Any]:
+    """Measure integrated LUFS, true peak and loudness range with local ffmpeg.
+
+    Silent or unmeasurable values are returned as null. This reads the first audio stream.
+    """
+    return audio_mix.measure(path)
+
+
+@tool(WRITE_FILES, title="Prepare dialogue audio")
+def prepare_dialogue_audio(path: str, output_path: str) -> dict[str, Any]:
+    """Write a compressed and loudness-normalised WAV from the first audio stream.
+
+    This processes the whole file; it does not distinguish speakers. Never overwrites files.
+    """
+    return audio_mix.prepare(path, output_path, "dialogue")
+
+
+@tool(WRITE_FILES, title="Prepare music audio")
+def prepare_music_audio(path: str, output_path: str, dialogue_path: str | None = None,
+                        gain_db: float = -18.0) -> dict[str, Any]:
+    """Write a quieter music WAV, optionally ducked by a synchronised dialogue file.
+
+    Both inputs must start at the same timeline position. Output contains music only;
+    import it alongside the dialogue. Never overwrites files.
+    """
+    return audio_mix.prepare(path, output_path, "music", dialogue_path, gain_db)
+
+
+@tool(WRITE_FILES, title="Create blurred background")
+def create_blurred_background(path: str, output_path: str, width: int = 1920,
+                              height: int = 1080, blur: int = 20) -> dict[str, Any]:
+    """Write a blurred full-frame background: PNG still or silent MP4 video.
+
+    The source is scaled to fill and cropped centrally. Import the result on a track
+    beneath the original. ffmpeg runs locally and existing files are never overwritten.
+    """
+    return background.make_background(path, output_path, width, height, blur)
 
 
 @tool(READ, title="Detect scene cuts")
@@ -1768,12 +1824,15 @@ def append_clips(
     new_timeline_fps: Annotated[float | None, Field(gt=0, le=120, description=(
         "Frame rate for the new timeline; default: the project's. Read back in timeline.fps."))] = None,
     channel: Channel = "auto",
+    close_gaps: bool = False,
 ) -> dict[str, Any]:
     """Build or extend a timeline live: append source ranges to the current, a named or a new
     timeline, without an FCPXML round trip.
 
     Seconds are converted with the source clip's own fps (source range) and the timeline's
-    fps (record position) inside Resolve. Returns the timeline items that actually landed
+    fps (record position) inside Resolve. With close_gaps, an explicitly positioned clip
+    whose requested start matches the previous clip's expected end on the same track is
+    placed at its actual end instead. Returns the timeline items that actually landed
     (track, start/end seconds) plus `warnings` wherever Resolve did something other than
     asked; check them. Verify with get_resolve_state(include_clips=true) or timeline_frames.
     """
@@ -1782,9 +1841,9 @@ def append_clips(
          "in_seconds": c.in_seconds, "out_seconds": c.out_seconds, "duration_seconds": c.duration_seconds,
          "track": c.track, "media": c.media, "record_seconds": c.record_seconds}
         for c in clips or []])
-    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps)
+    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps)
     return control.perform(
-        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps),
+        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps),
         channel, timeout=60.0 + 10.0 * len(rows))
 
 
@@ -1810,6 +1869,83 @@ def remove_clips(
     code = lua_lib.snippet_remove_clips(indices, track_type, track_index, names, ripple)
     return control.perform(
         code, lambda: _studio().remove_clips(indices, track_type, track_index, names, ripple), channel)
+
+
+@tool(DESTRUCTIVE, title="Move clips")
+def move_clips(
+    indices: Annotated[list[int], Field(min_length=1, description=(
+        "0-based clip indices on the track, as get_resolve_state(include_clips=true) lists them."))],
+    track_type: Literal["video", "audio"] = "video",
+    track_index: Annotated[int, Field(ge=1)] = 1,
+    by_seconds: Annotated[float | None, Field(description=(
+        "Shift the selected clips by this many seconds (positive = right, negative = left). "
+        "Give either by_seconds or to_seconds."))] = None,
+    to_seconds: Annotated[float | None, Field(ge=0, description=(
+        "Move the first selected clip to this timeline position in seconds (preserving relative "
+        "spacing of the other selected clips). Give either by_seconds or to_seconds."))] = None,
+    to_track: Annotated[int | None, Field(ge=1, description=(
+        "Destination track index on the same track_type (added if needed). Default: same track."))] = None,
+    skip_titles_and_generators: Annotated[bool, Field(description=(
+        "Skip title/generator items that have no media pool item instead of refusing."))] = False,
+    confirm: Annotated[bool, Field(description=(
+        "Dry run by default (returns what will be carried over and what will be lost). "
+        "Pass confirm=true to create a checkpoint and re-lay the clips."))] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Move timeline clips by deleting and re-appending them at the new position.
+
+    Resolve's scripting API cannot move existing clips, so this re-lays media-backed clips
+    and copies back readable properties (zoom, pan, crop, opacity, clip colour, enabled),
+    while grades, OFX, transitions, volume and keyframes are LOST. Returns a dry-run report
+    by default; only acts when confirm=true, after creating a checkpoint timeline.
+    """
+    import datetime as _dt
+    label = f"before move_clips {_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    code = lua_lib.snippet_move_clips(
+        indices, track_type, track_index, by_seconds, to_seconds, to_track,
+        skip_titles_and_generators, confirm, label)
+    if not confirm:
+        token = control.READ_ONLY_REQUEST.set(True)
+        try:
+            return control.perform(code, None, channel)
+        finally:
+            control.READ_ONLY_REQUEST.reset(token)
+    return control.perform(code, None, channel, timeout=120.0)
+
+
+@tool(DESTRUCTIVE, title="Ripple shift clips")
+def ripple_shift(
+    from_seconds: Annotated[float, Field(ge=0, description=(
+        "Shift clips starting at or after this timeline position (seconds from timeline start)."))],
+    by_seconds: Annotated[float, Field(description=(
+        "Offset in seconds (positive = right, negative = left; must be non-zero)."))],
+    tracks: Annotated[list[str] | None, Field(description=(
+        "Tracks to shift, e.g. ['video:1', 'audio:1'] or ['V1', 'A1']. Omit for all video and audio tracks."))] = None,
+    skip_titles_and_generators: Annotated[bool, Field(description=(
+        "Skip title/generator items that have no media pool item instead of refusing."))] = False,
+    confirm: Annotated[bool, Field(description=(
+        "Dry run by default (returns what will be carried over and what will be lost). "
+        "Pass confirm=true to create a checkpoint and re-lay the clips."))] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Shift all clips at or after from_seconds by by_seconds across tracks (dry-run by default).
+
+    Re-lays media-backed clips (delete + append) and copies back readable properties (zoom, pan,
+    crop, opacity, clip colour, enabled), while grades, OFX, transitions, volume and keyframes
+    are LOST. Refuses tracks holding titles or generators unless skip_titles_and_generators=true.
+    Only acts when confirm=true, after creating a checkpoint timeline.
+    """
+    import datetime as _dt
+    label = f"before ripple_shift {_dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    code = lua_lib.snippet_ripple_shift(
+        from_seconds, by_seconds, tracks, skip_titles_and_generators, confirm, label)
+    if not confirm:
+        token = control.READ_ONLY_REQUEST.set(True)
+        try:
+            return control.perform(code, None, channel)
+        finally:
+            control.READ_ONLY_REQUEST.reset(token)
+    return control.perform(code, None, channel, timeout=120.0)
 
 
 class MarkerSpec(BaseModel):
@@ -2199,20 +2335,25 @@ def queue_render(
     end_seconds: Annotated[float | None, Field(gt=0, description="...to here.")] = None,
     export_audio: bool | None = None,
     channel: Channel = "auto",
+    cleanup_after_render: bool = False,
 ) -> dict[str, Any]:
     """Add the current timeline (or a part of it) to the render queue, optionally starting it.
 
     Social delivery: make_format_version(aspect='9:16') first, then queue_render(format='mp4',
     codec='H264', width=1080, height=1920). A 16:9 timeline rendered at 9:16 is letterboxed,
-    not cropped. The job's real settings come back in `settings`.
+    not cropped. The job's real settings come back in `settings`. Deliver size and frame
+    rate are reset to the timeline, and the previous format/codec is restored when readable;
+    these are not necessarily the user's prior settings. With cleanup_after_render=true,
+    wait for this started job to finish and remove only that job; otherwise leave it queued.
     """
     args = (preset, target_dir, custom_name, start, format, codec, width, height,
             start_seconds, end_seconds, export_audio)
     simple = all(v is None for v in args[4:])
     return control.perform(
-        lua_lib.snippet_render_current_timeline(*args),
-        (lambda: _studio().render_current_timeline(preset, target_dir, custom_name, start)) if simple else None,
-        channel,
+        lua_lib.snippet_render_current_timeline(*args, cleanup_after_render),
+        (lambda: _studio().render_current_timeline(preset, target_dir, custom_name, start,
+                                                   cleanup_after_render)) if simple else None,
+        channel, timeout=630 if cleanup_after_render else 60,
     )
 
 
@@ -2449,6 +2590,27 @@ def add_title(
         lua_lib.snippet_add_title(text, start_seconds, duration_seconds, track, size,
                                   tuple(position) if position else None,
                                   tuple(color) if color else None, font, style),
+        None, channel, timeout=60.0)
+
+
+@tool(EDIT_RESOLVE, title="Duplicate a title")
+def duplicate_title(
+    track: Annotated[int, Field(ge=1, description="Source video track index (1-based) holding the title.")],
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on that track, as get_resolve_state(include_clips=true) lists it."))],
+    at_seconds: Annotated[float, Field(ge=0, description="Timeline position in seconds for the duplicate.")],
+    to_track: Annotated[int | None, Field(ge=2, description=(
+        "Destination video track (>= 2); omit to use the lowest free track above V1 (added if needed)."))] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Duplicate an existing title onto at_seconds without disturbing V1.
+
+    If the source title is already a compound clip (e.g. from add_title), appends it directly.
+    If it is a Fusion Text+ title, reads its text and style inputs, builds a compound clip
+    on a scratch timeline (reusing how add_title works) and appends it on a free track above V1.
+    """
+    return control.perform(
+        lua_lib.snippet_duplicate_title(track, index, at_seconds, to_track),
         None, channel, timeout=60.0)
 
 
@@ -2815,6 +2977,7 @@ _LUA_ONLY = ["bridge", "console", "manual"]  # no Studio Python path
 # Tools with a `channel` parameter default to _LIVE; tools without one need no Resolve.
 _TOOL_CHANNELS: dict[str, list[str]] = {
     "run_lua": ["bridge", "console"],
+    "reset_console": ["macos_ui"],
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
@@ -2828,7 +2991,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "menu_pick": ["macos_ui"],
     "open_ai_feature": ["macos_ui"],
 }
-_MACOS_ONLY = {"screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
+_MACOS_ONLY = {"reset_console", "screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
 
 _CHANNEL_NOTES = {
     "studio": "Resolve Studio's Python scripting API: direct control. Studio only.",

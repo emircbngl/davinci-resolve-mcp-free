@@ -50,3 +50,28 @@ def press_return(pid: int, lib=None) -> bool:
         finally:
             lib.CFRelease(event)
     return True
+
+
+def click_at(pid: int, x: float, y: float) -> bool:
+    """Post a mouse click to one process at a screen coordinate."""
+    if platform.system() != "Darwin" or pid <= 0:
+        return False
+    class Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+    try:
+        lib = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+        lib.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+        lib.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Point, ctypes.c_uint32]
+        lib.CGEventPostToPid.argtypes = [ctypes.c_int32, ctypes.c_void_p]
+        lib.CFRelease.argtypes = [ctypes.c_void_p]
+        for kind in (1, 2):
+            event = lib.CGEventCreateMouseEvent(None, kind, Point(x, y), 0)
+            if not event:
+                return False
+            try:
+                lib.CGEventPostToPid(pid, event)
+            finally:
+                lib.CFRelease(event)
+        return True
+    except (OSError, AttributeError, TypeError):
+        return False

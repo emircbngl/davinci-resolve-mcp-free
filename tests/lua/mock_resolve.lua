@@ -80,6 +80,7 @@ function Item:SetLUT(node, path) self.lut = { node = node, path = path }; return
 function Item:GetTrackTypeAndIndex() return { self.track_type, self.track_index } end
 function Item:GetMediaPoolItem()
   if self.mpi then return self.mpi end
+  if not self.path then return nil end
   local item = self
   return { GetClipProperty = function(_, key)
     if key == "File Path" then return item.path end

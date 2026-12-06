@@ -42,6 +42,7 @@ def version_at_least(text: str | None, major: int, minor: int, patch: int = 0) -
 def file_bridge_possible(version: str | None, studio: bool) -> bool:
     """Whether Lua inside this Resolve can reach files, which the bridge lives on.
 
-    Free 21.1.2 and later cannot (measured on 21.2.0 Free; 21.1.2 from user reports).
+    Free 21.1.2 and later are treated as unable to run the bridge. On 21.2.1 Free,
+    Console Lua was measured without io or ffi; 21.1.2 is from user reports.
     """
     return studio or not version_at_least(version, 21, 1, 2)

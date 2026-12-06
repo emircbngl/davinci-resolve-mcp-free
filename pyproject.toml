@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "davinci-resolve-mcp-free"
-version = "0.3.2"
+version = "0.5.0"
 description = "Claude MCP server that runs inside DaVinci Resolve Free — the no-cost edition that doesn't have the Studio Python scripting API. Live Lua bridge + FCPXML export + Lua console snippets + macOS UI automation."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -64,7 +64,7 @@ packages = ["resolve_pilot"]
 
 [tool.hatch.build.targets.sdist]
 # The package, its tests and what they read; not the working notes of the repository.
-include = ["/resolve_pilot", "/tests", "/assets", "/examples", "/README.md", "/CHANGELOG.md",
+include = ["/resolve_pilot", "/tests", "/assets", "/examples", "/docs", "/README.md", "/CHANGELOG.md",
            "/LICENSE", "/server.json"]
 
 [tool.ruff]

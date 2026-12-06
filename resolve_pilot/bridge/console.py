@@ -644,10 +644,10 @@ def _parse(output: str, rid: str) -> _Reply | None:
 
 
 _TYPE_ERRORS = {
-    "NOTFRONT": "DaVinci Resolve did not stay in front, so nothing was typed. This channel needs "
+    "NOTFRONT": "Resolve is not in front (it did not stay in front), so nothing was typed. This channel needs "
                 "Resolve in front for about a second: if the user is working in another app, ask "
                 "them to pause, then try again. (Or Resolve is hidden behind a full-screen app.)",
-    "NOCONSOLE": "Resolve's Console window could not be opened (Workspace > Console). Open a "
+    "NOCONSOLE": "Console window closed: Resolve's Console window could not be opened (Workspace > Console). Open a "
                  "project in Resolve first; with Resolve in another language than English, open "
                  "the Console by hand once.",
     "NOFOCUS": "The Console's input did not take the keyboard focus, so Return was not pressed "
@@ -763,6 +763,88 @@ def _ask(rid: str, code: str, timeout: float) -> str:
                                "ran in between); try it again.")
         texts.append(more.text)
     return "".join(texts)
+
+
+_RESET = _FIND + """
+on run
+  tell application "System Events"
+    if not (exists process "Resolve") then return "NOTRUNNING"
+  end tell
+  tell application "DaVinci Resolve" to activate
+  tell application "System Events" to tell process "Resolve"
+    if not frontmost then return "NOTFRONT"
+    set w to my consoleWindow()
+    if w is not 0 then click (first button of window w whose subrole is "AXCloseButton")
+    click menu item "Console" of menu 1 of menu bar item "Workspace" of menu bar 1
+    repeat 30 times
+      delay 0.1
+      if (my consoleWindow()) is not 0 then exit repeat
+    end repeat
+    set w to my consoleWindow()
+    if w is 0 then return "NOCONSOLE"
+    perform action "AXRaise" of window w
+    set w to my consoleWindow()
+    try
+      if exists radio button "Lua" of window w then click radio button "Lua" of window w
+    end try
+    set pos to position of window w
+    return (unix id as text) & "," & (item 1 of pos as text) & "," & (item 2 of pos as text)
+  end tell
+end run
+"""
+
+
+def _reset_window() -> None:
+    """Reopen the Console and clear it through its Cls control, then verify Lua."""
+    try:
+        state = applescript.osascript(_RESET, timeout=20.0, on_stdin=True)
+    except UIAutomationError as e:
+        raise ConsoleUnavailable(f"Could not reset Resolve's Console: {e}") from e
+    if state == "NOTRUNNING":
+        raise ConsoleUnavailable("Resolve is not running.")
+    if state in _TYPE_ERRORS:
+        raise ConsoleUnavailable(_TYPE_ERRORS[state])
+    try:
+        pid, x, y = (int(part.strip()) for part in state.split(","))
+    except ValueError:
+        raise ConsoleUnavailable(f"Could not locate the reopened Console: {state}") from None
+    _quiet.forget()
+    # Resolve 21's Cls control is not exposed to Accessibility. It sits at the upper
+    # left of the Console; verify that its output was cleared rather than guessing success.
+    if not keys.click_at(pid, x + 36, y + 78):
+        raise ConsoleUnavailable("Could not click the Console's Clear control.")
+    deadline = time.monotonic() + 2.0
+    seen = _read()
+    while seen is not None and seen.output.strip() and time.monotonic() < deadline:
+        time.sleep(0.05)
+        seen = _read()
+    if seen is None or seen.output.strip():
+        raise ConsoleUnavailable("Console reopened, but its output could not be verified clear.")
+    _quiet.forget()
+    rid = uuid.uuid4().hex[:12]
+    try:
+        answer = json.loads(_ask(rid, "return 1", 10.0))
+    except (ValueError, ConsoleError) as e:
+        raise ConsoleUnavailable("Console reopened, but Lua could not be verified; choose Lua and retry.") from e
+    if not isinstance(answer, dict) or answer.get("id") != rid or not answer.get("ok") or answer.get("result") != 1:
+        raise ConsoleUnavailable("Console reopened, but Lua could not be verified; choose Lua and retry.")
+
+
+def reset_console(timeout: float = 30.0) -> dict:
+    """Reopen and clear Resolve's Console; never run while another request owns it."""
+    if not _lock.acquire(timeout=timeout):
+        raise BridgeBusy("Another console request is still running; retry shortly.")
+    _front.begin()
+    try:
+        _front.forward()
+        with file_lock(bridge_dir() / "console.lock", timeout):
+            _reset_window()
+    except LockTimeout:
+        raise BridgeBusy("Another resolve-pilot session is using the Console; retry shortly.") from None
+    finally:
+        _front.end()
+        _lock.release()
+    return {"ok": True, "reopened": True, "cleared": True, "language": "Lua"}
 
 
 def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:

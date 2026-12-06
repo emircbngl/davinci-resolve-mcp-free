@@ -379,6 +379,107 @@ return {{ok = #cues > 0, timeline = timeline:GetName(), fps = fps, imported = im
 """
 
 
+_TITLE_COMPOUND_HELPERS = f"""\
+{_TIMECODE_FN}local function find_free_video_track(target, want_track, rec, len)
+  local function free(t)
+    for _, it in ipairs(target:GetItemListInTrack("video", t) or {{}}) do
+      if it:GetStart() < rec + len and it:GetEnd() > rec then return false end
+    end
+    return true
+  end
+  local track = want_track
+  if track then
+    while target:GetTrackCount("video") < track do target:AddTrack("video") end
+    if not free(track) then
+      return nil, "V" .. track .. " already has a clip there; pick another track or time"
+    end
+    return track, nil
+  end
+  for t = 2, target:GetTrackCount("video") do if not track and free(t) then track = t end end
+  if not track then target:AddTrack("video"); track = target:GetTrackCount("video") end
+  return track, nil
+end
+
+local function build_and_place_title(resolve, project, target, fps, tstart, rec, dur_s, want_track, name, inputs, center, want_font, font_style)
+  local mp = project:GetMediaPool()
+  local page = resolve:GetCurrentPage()
+  if page ~= "edit" and page ~= "cut" then resolve:OpenPage("edit") end
+  local function finish(result)
+    project:SetCurrentTimeline(target)
+    if page and page ~= "edit" and page ~= "cut" then resolve:OpenPage(page) end
+    return result
+  end
+  local scratch = mp:CreateEmptyTimeline("resolve-pilot title " .. tostring({{}}):match("0x(%x+)"))
+  if not scratch then return finish({{ok = false, error = "Resolve could not create a scratch timeline"}}) end
+  project:SetCurrentTimeline(scratch)
+  local sfps = tonumber(scratch:GetSetting("timelineFrameRate")) or fps
+  local sdf = tostring(scratch:GetSetting("timelineDropFrameTimecode")) == "1"
+  local need = math.max(1, math.floor(dur_s * sfps + 0.5))
+  local items, total, set_inputs = {{}}, 0, {{}}
+  scratch:SetCurrentTimecode(scratch:GetStartTimecode())
+  while total < need and #items < 120 do
+    local it = scratch:InsertFusionTitleIntoTimeline("Text+")
+    if not it then break end
+    local comp = it:GetFusionCompByIndex(1)
+    local tool = comp and (comp:FindTool("Template") or comp:FindToolByID("TextPlus"))
+    if tool then
+      for k, v in pairs(inputs) do tool:SetInput(k, v) end
+      if center then tool:SetInput("Center", center) end
+      -- Font first: Style is read within the current family
+      if want_font then tool:SetInput("Font", want_font) end
+      if font_style then tool:SetInput("Style", font_style) end
+      if #items == 0 then
+        for k in pairs(inputs) do set_inputs[k] = tool:GetInput(k) end
+        if want_font then set_inputs.Font, set_inputs.Style = tool:GetInput("Font"), tool:GetInput("Style") end
+        if center then
+          local c = tool:GetInput("Center")
+          set_inputs.Center = type(c) == "table" and {{c[1], c[2]}} or c
+        end
+      end
+    end
+    items[#items + 1] = it
+    total = total + it:GetDuration()
+    scratch:SetCurrentTimecode(frames_to_tc(scratch:GetEndFrame(), sfps, sdf))
+  end
+  if #items == 0 then
+    mp:DeleteTimelines({{scratch}})
+    return finish({{ok = false, error = "Resolve did not insert a Text+ title (is the Fusion title available?)"}})
+  end
+  local cc = scratch:CreateCompoundClip(items, {{name = name}})
+  local cmpi = cc and cc:GetMediaPoolItem()
+  project:SetCurrentTimeline(target)
+  if not cmpi then
+    mp:DeleteTimelines({{scratch}})
+    return finish({{ok = false, error = "Resolve could not wrap the title in a compound clip"}})
+  end
+  -- keep the editable title in a "Titles" bin
+  local root, bin = mp:GetRootFolder(), nil
+  for _, f in ipairs(root:GetSubFolderList() or {{}}) do if f:GetName() == "Titles" then bin = f end end
+  bin = bin or mp:AddSubFolder(root, "Titles")
+  if bin then mp:MoveClips({{cmpi}}, bin) end
+  local len = math.floor(need / sfps * fps + 0.5)
+  local track, track_err = find_free_video_track(target, want_track, rec, len)
+  if not track then
+    mp:DeleteTimelines({{scratch}})
+    return finish({{ok = false, error = track_err}})
+  end
+  local got = mp:AppendToTimeline({{{{mediaPoolItem = cmpi, startFrame = 0, endFrame = need, trackIndex = track,
+    recordFrame = rec}}}})
+  mp:DeleteTimelines({{scratch}})
+  local placed
+  for _, it in ipairs(target:GetItemListInTrack("video", track) or {{}}) do
+    if it:GetStart() == rec then placed = it end
+  end
+  if not placed then
+    return finish({{ok = false, error = "Resolve did not place the title on V" .. track, appended = got and #got or 0}})
+  end
+  return finish({{ok = true, timeline = target:GetName(), track = track, name = placed:GetName(),
+    start_seconds = (placed:GetStart() - tstart) / fps, end_seconds = (placed:GetEnd() - tstart) / fps,
+    media_pool_item = cmpi:GetName(), text_pieces = #items, inputs = set_inputs}})
+end
+"""
+
+
 @_snippet
 def snippet_add_title(
     text: str,
@@ -428,7 +529,7 @@ def snippet_add_title(
             raise ValueError("position is [x, y] in 0-1, origin bottom-left (0.5, 0.5 = centre)")
         center = [float(position[0]), float(position[1])]
     return f"""-- resolve-pilot: add_title
-{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_TIMECODE_FN}local text, start_s, dur_s = {to_lua(text)}, {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_TITLE_COMPOUND_HELPERS}local text, start_s, dur_s = {to_lua(text)}, {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}
 local want_track, inputs, center = {to_lua(int(track) if track else None)}, {to_lua(inputs)}, {to_lua(center)}
 local want_font, want_style = {to_lua(font)}, {to_lua(style)}
 -- check font + style against what Fusion can load before building anything
@@ -472,109 +573,140 @@ if want_font then
     font_style, font_unchecked = want_style, true -- no FontManager to ask: trust the caller
   end
 end
-local mp = project:GetMediaPool()
-local target = timeline
-local tstart = target:GetStartFrame()
+local tstart = timeline:GetStartFrame()
 local rec = tstart + math.floor(start_s * fps + 0.5)
-local page = resolve:GetCurrentPage()
-if page ~= "edit" and page ~= "cut" then resolve:OpenPage("edit") end
-local function finish(result)
-  project:SetCurrentTimeline(target)
-  if page and page ~= "edit" and page ~= "cut" then resolve:OpenPage(page) end
-  return result
-end
 local name = "Title: " .. text:gsub("%s+", " "):sub(1, 40)
-local scratch = mp:CreateEmptyTimeline("resolve-pilot title " .. tostring({{}}):match("0x(%x+)"))
-if not scratch then return finish({{ok = false, error = "Resolve could not create a scratch timeline"}}) end
-project:SetCurrentTimeline(scratch)
-local sfps = tonumber(scratch:GetSetting("timelineFrameRate")) or fps
-local sdf = tostring(scratch:GetSetting("timelineDropFrameTimecode")) == "1"
-local need = math.max(1, math.floor(dur_s * sfps + 0.5))
-local items, total, set_inputs = {{}}, 0, {{}}
-scratch:SetCurrentTimecode(scratch:GetStartTimecode())
-while total < need and #items < 120 do
-  local it = scratch:InsertFusionTitleIntoTimeline("Text+")
-  if not it then break end
-  local comp = it:GetFusionCompByIndex(1)
-  local tool = comp and (comp:FindTool("Template") or comp:FindToolByID("TextPlus"))
-  if tool then
-    for k, v in pairs(inputs) do tool:SetInput(k, v) end
-    if center then tool:SetInput("Center", center) end
-    -- Font first: Style is read within the current family
-    if want_font then tool:SetInput("Font", want_font) end
-    if font_style then tool:SetInput("Style", font_style) end
-    if #items == 0 then
-      for k in pairs(inputs) do set_inputs[k] = tool:GetInput(k) end
-      if want_font then set_inputs.Font, set_inputs.Style = tool:GetInput("Font"), tool:GetInput("Style") end
-      if center then
-        local c = tool:GetInput("Center")
-        set_inputs.Center = type(c) == "table" and {{c[1], c[2]}} or c
-      end
-    end
-  end
-  items[#items + 1] = it
-  total = total + it:GetDuration()
-  scratch:SetCurrentTimecode(frames_to_tc(scratch:GetEndFrame(), sfps, sdf))
-end
-if #items == 0 then
-  mp:DeleteTimelines({{scratch}})
-  return finish({{ok = false, error = "Resolve did not insert a Text+ title (is the Fusion title available?)"}})
-end
-local cc = scratch:CreateCompoundClip(items, {{name = name}})
-local cmpi = cc and cc:GetMediaPoolItem()
-project:SetCurrentTimeline(target)
-if not cmpi then
-  mp:DeleteTimelines({{scratch}})
-  return finish({{ok = false, error = "Resolve could not wrap the title in a compound clip"}})
-end
--- keep the editable title in a "Titles" bin
-local root, bin = mp:GetRootFolder(), nil
-for _, f in ipairs(root:GetSubFolderList() or {{}}) do if f:GetName() == "Titles" then bin = f end end
-bin = bin or mp:AddSubFolder(root, "Titles")
-if bin then mp:MoveClips({{cmpi}}, bin) end
--- a free video track above V1 over [rec, rec + length)
-local len = math.floor(need / sfps * fps + 0.5)
-local function free(t)
-  for _, it in ipairs(target:GetItemListInTrack("video", t) or {{}}) do
-    if it:GetStart() < rec + len and it:GetEnd() > rec then return false end
-  end
-  return true
-end
-local track = want_track
-if track then
-  while target:GetTrackCount("video") < track do target:AddTrack("video") end
-  if not free(track) then
-    mp:DeleteTimelines({{scratch}})
-    return finish({{ok = false, error = "V" .. track .. " already has a clip there; pick another track or time"}})
-  end
-else
-  for t = 2, target:GetTrackCount("video") do if not track and free(t) then track = t end end
-  if not track then target:AddTrack("video"); track = target:GetTrackCount("video") end
-end
-local got = mp:AppendToTimeline({{{{mediaPoolItem = cmpi, startFrame = 0, endFrame = need, trackIndex = track,
-  recordFrame = rec}}}})
-mp:DeleteTimelines({{scratch}})
-local placed
-for _, it in ipairs(target:GetItemListInTrack("video", track) or {{}}) do
-  if it:GetStart() == rec then placed = it end
-end
-if not placed then
-  return finish({{ok = false, error = "Resolve did not place the title on V" .. track, appended = got and #got or 0}})
-end
-local res = {{ok = true, timeline = target:GetName(), track = track, name = placed:GetName(),
-  start_seconds = (placed:GetStart() - tstart) / fps, end_seconds = (placed:GetEnd() - tstart) / fps,
-  media_pool_item = cmpi:GetName(), text_pieces = #items, inputs = set_inputs}}
-if font_unchecked then
+local res = build_and_place_title(resolve, project, timeline, fps, tstart, rec, dur_s, want_track, name, inputs, center, want_font, font_style)
+if res.ok and font_unchecked then
   -- the title is built, but the Semibold trap may still be open: say so
   res.warnings = {{"Fusion's FontManager could not be asked, so font '" .. want_font .. "' with style '"
-    .. tostring(set_inputs.Style) .. "' was not checked. If renders fail with \\"Font Not Found\\", "
+    .. tostring(res.inputs.Style) .. "' was not checked. If renders fail with \\"Font Not Found\\", "
     .. "call add_title again with a style this font has."}}
 end
-return finish(res)
+return res
+"""
+
+
+@_snippet
+def snippet_duplicate_title(
+    track: int,
+    index: int,
+    at_seconds: float,
+    to_track: int | None = None,
+) -> str:
+    """Duplicate an existing title onto at_seconds (on to_track or a free track above V1).
+
+    If the source title is already a compound clip (has a MediaPoolItem), appends it directly.
+    If it is a Fusion Text+ title, reads its inputs and builds a compound clip on a scratch
+    timeline, reusing build_and_place_title.
+    """
+    if int(track) < 1:
+        raise ValueError("track must be >= 1")
+    if int(index) < 0:
+        raise ValueError("index must be >= 0")
+    if not (math.isfinite(at_seconds) and at_seconds >= 0):
+        raise ValueError("at_seconds must be >= 0")
+    if to_track is not None and int(to_track) < 2:
+        raise ValueError("to_track must be 2 or higher; V1 holds the edit")
+    return f"""-- resolve-pilot: duplicate_title
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}{_TITLE_COMPOUND_HELPERS}
+local src_track, src_index = {int(track)}, {int(index)}
+local at_s, want_track = {to_lua(float(at_seconds))}, {to_lua(int(to_track) if to_track is not None else None)}
+local tstart = timeline:GetStartFrame()
+local rec = tstart + math.floor(at_s * fps + 0.5)
+local items = clip_items(timeline, "video", src_track)
+local src = items[src_index + 1]
+if not src then
+  return {{ok = false, error = string.format("video %d has %d clips (indices 0-%d); index %d does not exist.",
+    src_track, #items, #items - 1, src_index)}}
+end
+local mpi = src:GetMediaPoolItem()
+if mpi then
+  local len = src:GetDuration()
+  local dest_track, track_err = find_free_video_track(timeline, want_track, rec, len)
+  if not dest_track then return {{ok = false, error = track_err}} end
+  local mp = project:GetMediaPool()
+  local src_in = (src.GetLeftOffset and src:GetLeftOffset()) or 0
+  local src_fps = tonumber(mpi:GetClipProperty("FPS")) or fps
+  if not src_fps or src_fps <= 0 then src_fps = fps end
+  local src_out = src_in + math.max(1, math.floor(len / fps * src_fps + 0.5))
+  local got = mp:AppendToTimeline({{{{mediaPoolItem = mpi, startFrame = src_in, endFrame = src_out,
+    trackIndex = dest_track, recordFrame = rec, mediaType = 1}}}})
+  local placed = got and got[1]
+  if not placed then
+    for _, it in ipairs(clip_items(timeline, "video", dest_track)) do
+      if it:GetStart() == rec then placed = it; break end
+    end
+  end
+  if not placed then
+    return {{ok = false, error = "Resolve did not place the duplicated title on V" .. dest_track}}
+  end
+  return {{ok = true, timeline = timeline:GetName(), track = dest_track, name = placed:GetName(),
+    start_seconds = (placed:GetStart() - tstart) / fps, end_seconds = (placed:GetEnd() - tstart) / fps,
+    media_pool_item = mpi:GetName(), reused_compound = true}}
+end
+local comp = src.GetFusionCompByIndex and src:GetFusionCompByIndex(1)
+local tool = comp and (comp:FindTool("Template") or comp:FindToolByID("TextPlus"))
+if not tool then
+  return {{ok = false, error = string.format("Clip %d on video %d ('%s') is neither a compound clip nor a Text+ title.",
+    src_index, src_track, tostring(src:GetName()))}}
+end
+local inputs, center, want_font, font_style = {{}}, nil, nil, nil
+for _, k in ipairs({{"StyledText", "Size", "Red1", "Green1", "Blue1", "Alpha1", "Tracking", "LineSpacing"}}) do
+  local v = tool:GetInput(k)
+  if v ~= nil then inputs[k] = v end
+end
+if inputs.StyledText == nil or inputs.StyledText == "" then inputs.StyledText = src:GetName() end
+local c = tool:GetInput("Center")
+if type(c) == "table" and c[1] ~= nil and c[2] ~= nil then center = {{c[1], c[2]}} end
+want_font = tool:GetInput("Font")
+font_style = tool:GetInput("Style")
+local dur_s = math.max(0.1, src:GetDuration() / fps)
+local name = "Title: " .. tostring(inputs.StyledText):gsub("%s+", " "):sub(1, 40)
+local res = build_and_place_title(resolve, project, timeline, fps, tstart, rec, dur_s, want_track, name, inputs, center, want_font, font_style)
+if res.ok then res.reused_compound = false end
+return res
 """
 
 
 CHECKPOINT_MARK = " · checkpoint "
+
+_CHECKPOINT_HELPERS = f"""\
+local MARK = {to_lua(CHECKPOINT_MARK)}
+local function find_timeline(project, n)
+  for i = 1, project:GetTimelineCount() do
+    local t = project:GetTimelineByIndex(i)
+    if t and t:GetName() == n then return t end
+  end
+end
+local function checkpoints_bin(mp)
+  local root = mp:GetRootFolder()
+  for _, f in ipairs(root:GetSubFolderList() or {{}}) do if f:GetName() == "Checkpoints" then return f end end
+  return mp:AddSubFolder(root, "Checkpoints")
+end
+local function save_checkpoint(pm, project, mp, tl, label, allow_suffix)
+  if not tl then return {{ok = false, error = "No active timeline to checkpoint."}} end
+  pm:SaveProject()
+  local base = tl:GetName():gsub(MARK:gsub("%p", "%%%0") .. ".*$", "")
+  local copy_name = base .. MARK .. label
+  if find_timeline(project, copy_name) then
+    if not allow_suffix then
+      return {{ok = false, error = "A checkpoint named '" .. copy_name .. "' exists; use another label."}}
+    end
+    local n = 2
+    while find_timeline(project, copy_name .. " (" .. n .. ")") do n = n + 1 end
+    copy_name = copy_name .. " (" .. n .. ")"
+  end
+  local copy = tl:DuplicateTimeline(copy_name)
+  -- DuplicateTimeline makes the copy current (measured on 20.3): go back to the work.
+  project:SetCurrentTimeline(tl)
+  if not copy then return {{ok = false, error = "Resolve could not duplicate the timeline."}} end
+  local item = copy.GetMediaPoolItem and copy:GetMediaPoolItem()
+  local b = item and checkpoints_bin(mp)
+  if b then mp:MoveClips({{item}}, b) end
+  return {{ok = true, checkpoint = copy:GetName(), in_bin = b and "Checkpoints" or nil}}
+end
+"""
 
 
 @_snippet
@@ -590,58 +722,39 @@ def snippet_checkpoint(action: str, label: str | None = None, name: str | None =
         raise ValueError("export_project needs backup_path")
     return f"""-- resolve-pilot: checkpoint
 {_PROJECT_PREAMBLE}local action, label, name, backup = {to_lua(action)}, {to_lua(label)}, {to_lua(name)}, {to_lua(backup_path)}
-local MARK = {to_lua(CHECKPOINT_MARK)}
 local pm, mp = resolve:GetProjectManager(), project:GetMediaPool()
-local function timelines()
-  local out = {{}}
-  for i = 1, project:GetTimelineCount() do out[#out + 1] = project:GetTimelineByIndex(i) end
-  return out
-end
-local function find(n) for _, t in ipairs(timelines()) do if t:GetName() == n then return t end end end
-local function bin()
-  local root = mp:GetRootFolder()
-  for _, f in ipairs(root:GetSubFolderList() or {{}}) do if f:GetName() == "Checkpoints" then return f end end
-  return mp:AddSubFolder(root, "Checkpoints")
-end
-if action == "export_project" then
+{_CHECKPOINT_HELPERS}if action == "export_project" then
   pm:SaveProject()
   local ok = pm:ExportProject(project:GetName(), backup, false)
   return {{ok = ok and true or false, project = project:GetName(), path = backup}}
 end
 if action == "list" then
   local list = {{}}
-  for _, t in ipairs(timelines()) do
-    local n = t:GetName()
-    local s, e = n:find(MARK, 1, true)
-    if s then list[#list + 1] = {{name = n, of = n:sub(1, s - 1), label = n:sub(e + 1)}} end
+  for i = 1, project:GetTimelineCount() do
+    local t = project:GetTimelineByIndex(i)
+    local n = t and t:GetName()
+    if n then
+      local s, e = n:find(MARK, 1, true)
+      if s then list[#list + 1] = {{name = n, of = n:sub(1, s - 1), label = n:sub(e + 1)}} end
+    end
   end
   local cur = project:GetCurrentTimeline()
   return {{ok = true, current = cur and cur:GetName(), checkpoints = list}}
 end
 local tl = project:GetCurrentTimeline()
 if action == "save" then
-  if not tl then return {{ok = false, error = "No active timeline to checkpoint."}} end
-  pm:SaveProject()
-  local base = tl:GetName():gsub(MARK:gsub("%p", "%%%0") .. ".*$", "")
-  local copy_name = base .. MARK .. label
-  if find(copy_name) then return {{ok = false, error = "A checkpoint named '" .. copy_name .. "' exists; use another label."}} end
-  local copy = tl:DuplicateTimeline(copy_name)
-  -- DuplicateTimeline makes the copy current (measured on 20.3): go back to the work.
-  project:SetCurrentTimeline(tl)
-  if not copy then return {{ok = false, error = "Resolve could not duplicate the timeline."}} end
-  local item = copy.GetMediaPoolItem and copy:GetMediaPoolItem()
-  local b = item and bin()
-  if b then mp:MoveClips({{item}}, b) end
-  return {{ok = true, checkpoint = copy:GetName(), current = project:GetCurrentTimeline():GetName(),
-    in_bin = b and "Checkpoints" or nil}}
+  local res = save_checkpoint(pm, project, mp, tl, label, false)
+  if not res.ok then return res end
+  res.current = project:GetCurrentTimeline():GetName()
+  return res
 end
 -- restore: work on a fresh copy of the checkpoint so the checkpoint itself stays intact
-local cp = find(name)
+local cp = find_timeline(project, name)
 if not cp then return {{ok = false, error = "No timeline named '" .. name .. "'. See action='list'."}} end
 local s = name:find(MARK, 1, true)
 local base = s and name:sub(1, s - 1) or name
 local n, work_name = 1, base .. " (restored)"
-while find(work_name) do n = n + 1; work_name = base .. " (restored " .. n .. ")" end
+while find_timeline(project, work_name) do n = n + 1; work_name = base .. " (restored " .. n .. ")" end
 local work = cp:DuplicateTimeline(work_name)
 if not work then return {{ok = false, error = "Resolve could not copy the checkpoint."}} end
 project:SetCurrentTimeline(work)
@@ -1639,12 +1752,15 @@ def snippet_render_current_timeline(
     start_seconds: float | None = None,
     end_seconds: float | None = None,
     export_audio: bool | None = None,
+    cleanup_after_render: bool = False,
 ) -> str:
     """Queue the current timeline (or a range of it) for render; optionally start rendering.
 
     A preset is loaded first, then format/codec, size, range and audio override it. The
     job's real settings are read back from the render queue.
     """
+    if cleanup_after_render and not start:
+        raise ValueError("cleanup_after_render requires start=true")
     settings: dict[str, Any] = {"TargetDir": os.path.expanduser(target_dir)}
     if custom_name:
         settings["CustomName"] = custom_name
@@ -1669,10 +1785,30 @@ def snippet_render_current_timeline(
 {_TIMELINE_PREAMBLE}{_TIMELINE_FPS}local preset, fmt, codec, rng = {to_lua(preset)}, {to_lua(format)}, {to_lua(codec)}, {to_lua(rng)}
 local settings = {to_lua(settings)}
 local page = resolve:GetCurrentPage()
+local previous_format = project.GetCurrentRenderFormatAndCodec and project:GetCurrentRenderFormatAndCodec() or nil
+local changed = false
 local function finish(r)
+  if changed then
+    local w = tonumber(timeline:GetSetting("timelineResolutionWidth")) or tonumber(project:GetSetting("timelineResolutionWidth"))
+    local h = tonumber(timeline:GetSetting("timelineResolutionHeight")) or tonumber(project:GetSetting("timelineResolutionHeight"))
+    local reset = {{}}
+    if w and h then reset.FormatWidth, reset.FormatHeight = w, h end
+    if fps then reset.FrameRate = fps end
+    r.reset = {{width = w, height = h, frame_rate = fps,
+      settings_ok = project:SetRenderSettings(reset) and true or false}}
+    if previous_format and previous_format.format and previous_format.codec then
+      r.reset.format = previous_format.format
+      r.reset.codec = previous_format.codec
+      r.reset.format_ok = project:SetCurrentRenderFormatAndCodec(previous_format.format, previous_format.codec) and true or false
+    else
+      r.reset.format_warning = "Previous format and codec could not be read; check Deliver."
+    end
+    if not w or not h then r.reset.warning = "Timeline resolution unavailable; check Deliver." end
+  end
   if page and resolve:GetCurrentPage() ~= page then resolve:OpenPage(page) end
   return r
 end
+changed = true
 if preset and not project:LoadRenderPreset(preset) then
   return finish({{ok = false, error = "Unknown render preset: " .. preset,
     available_presets = project:GetRenderPresetList()}})
@@ -1718,13 +1854,32 @@ end
 local got
 for _, j in ipairs(project:GetRenderJobList() or {{}}) do if j.JobId == job then got = j end end
 local go = {to_lua(bool(start))}
-if go then project:StartRendering(job) end
+local started = not go or project:StartRendering(job)
 local r = {{ok = true, job_id = job, timeline = timeline:GetName(), preset = preset, rendering = go}}
 if got then
   r.settings = {{format = got.VideoFormat, codec = got.VideoCodec, width = got.FormatWidth,
     height = got.FormatHeight, frame_rate = got.FrameRate, audio = got.IsExportAudio,
     start_seconds = (got.MarkIn - start) / fps, end_seconds = (got.MarkOut + 1 - start) / fps,
     output = (got.TargetDir or "") .. {to_lua(os.sep)} .. (got.OutputFilename or "")}}
+end
+if go and not started then
+  r.ok = false; r.error = "Resolve did not start the render."
+  if {to_lua(cleanup_after_render)} then r.job_deleted = project:DeleteRenderJob(job) and true or false end
+end
+if {to_lua(cleanup_after_render)} and go and started then
+  local deadline = os.time() + 600
+  repeat
+    local status = project:GetRenderJobStatus(job) or {{}}
+    if status.JobStatus == "Complete" or status.JobStatus == "Failed" or status.JobStatus == "Cancelled" then
+      r.render_status = status.JobStatus
+      r.rendering = false
+      r.job_deleted = project:DeleteRenderJob(job) and true or false
+      if status.JobStatus ~= "Complete" or not r.job_deleted then r.ok = false end
+      break
+    end
+    if bmd and bmd.wait then bmd.wait(0.25) end
+  until os.time() >= deadline
+  if not r.render_status then r.ok = false; r.error = "Render did not finish; its job was kept in the queue." end
 end
 return finish(r)
 """
@@ -1735,7 +1890,9 @@ def snippet_render_all_timelines(preset: str = "H.264 Master", out_dir: str = "~
     """Queue every timeline in the project for render with the given preset, then start."""
     out_dir = os.path.expanduser(out_dir)
     return f"""-- resolve-pilot: render_all_timelines
-{_PROJECT_PREAMBLE}local n_tl = project:GetTimelineCount()
+{_PROJECT_PREAMBLE}local original = project:GetCurrentTimeline()
+local previous_format = project.GetCurrentRenderFormatAndCodec and project:GetCurrentRenderFormatAndCodec() or nil
+local n_tl = project:GetTimelineCount()
 local queued = 0
 for i = 1, n_tl do
   local tl = project:GetTimelineByIndex(i)
@@ -1747,7 +1904,19 @@ for i = 1, n_tl do
 end
 print(string.format("[resolve-pilot] Queued %d render jobs.", queued))
 project:StartRendering()
-return {{ok = true, queued = queued}}
+if original then project:SetCurrentTimeline(original) end
+local w = original and tonumber(original:GetSetting("timelineResolutionWidth")) or tonumber(project:GetSetting("timelineResolutionWidth"))
+local h = original and tonumber(original:GetSetting("timelineResolutionHeight")) or tonumber(project:GetSetting("timelineResolutionHeight"))
+local fps = original and tonumber(original:GetSetting("timelineFrameRate")) or tonumber(project:GetSetting("timelineFrameRate"))
+local settings = {{}}
+if w and h then settings.FormatWidth, settings.FormatHeight = w, h end
+if fps then settings.FrameRate = fps end
+local reset = {{width=w, height=h, frame_rate=fps, settings_ok=project:SetRenderSettings(settings) and true or false}}
+if previous_format and previous_format.format and previous_format.codec then
+  reset.format, reset.codec = previous_format.format, previous_format.codec
+  reset.format_ok = project:SetCurrentRenderFormatAndCodec(previous_format.format, previous_format.codec) and true or false
+else reset.format_warning = "Previous format and codec could not be read; check Deliver." end
+return {{ok = true, queued = queued, reset = reset}}
 """
 
 
@@ -2072,6 +2241,7 @@ def snippet_append_clips(
     timeline: str | None = None,
     new_timeline: str | None = None,
     new_timeline_fps: float | None = None,
+    close_gaps: bool = False,
 ) -> str:
     """Append source ranges to a timeline (the current one, a named one, or a new empty one).
 
@@ -2132,6 +2302,8 @@ local fps = tonumber(timeline:GetSetting("timelineFrameRate")) or tonumber(proje
 local start = timeline:GetStartFrame()
 {_DESCRIBE_ITEM}local root = mp:GetRootFolder()
 local results, appended, failed, tracks_added = {{}}, 0, 0, {{}}
+local previous = {{}}
+local close_gaps = {to_lua(close_gaps)}
 local function ensure_track(kind, index)
   local n = timeline:GetTrackCount(kind) or 0
   while n < index do
@@ -2188,7 +2360,22 @@ for _, c in ipairs(clips) do
       local info = {{mediaPoolItem = mpi, startFrame = s, endFrame = en}}
       if c.media == "video" then info.mediaType = 1 elseif c.media == "audio" then info.mediaType = 2 end
       if c.track then info.trackIndex = c.track end
-      if c.record_seconds then info.recordFrame = start + round(c.record_seconds * fps) end
+      local track = c.track or 1
+      local key = c.media .. ":" .. track
+      if c.record_seconds then
+        info.recordFrame = start + round(c.record_seconds * fps)
+        local prev = previous[key]
+        if close_gaps and prev and info.recordFrame == prev.expected_end then
+          info.recordFrame = prev.actual_end
+        end
+      else
+        info.recordFrame = start
+        for _, k in ipairs(kinds) do
+          for _, item in ipairs(timeline:GetItemListInTrack(k, track) or {{}}) do
+            info.recordFrame = math.max(info.recordFrame, item:GetEnd())
+          end
+        end
+      end
       local expected = round((en - s) / sfps * fps)
       row.requested = {{source_start_frame = s, source_end_frame = en, source_fps = sfps, track = c.track,
         media = c.media, record_frame = info.recordFrame, expected_duration_frames = expected}}
@@ -2211,6 +2398,10 @@ for _, c in ipairs(clips) do
             warnings[#warnings + 1] = string.format("%s landed on track %d, asked for %d", where, d.track_index, c.track)
           end
         end
+        local actual_end = info.recordFrame
+        for _, it in ipairs(got) do actual_end = math.max(actual_end, it:GetEnd()) end
+        previous[key] = {{expected_end = start + round((c.record_seconds or ((info.recordFrame - start) / fps)) * fps) + expected,
+                           actual_end = actual_end}}
         row.ok = true
       end
     end
@@ -2296,6 +2487,407 @@ if not out.ok then
     " clips are gone. Check the timeline with get_resolve_state."
 end
 return out
+"""
+
+
+_RELAY_CLIPS_HELPERS = """\
+local CARRY_PROPS = {
+  "Scaling", "ResizeFilter", "ZoomGang", "ZoomX", "ZoomY", "Pan", "Tilt",
+  "RotationAngle", "AnchorPointX", "AnchorPointY", "Pitch", "Yaw", "FlipX", "FlipY",
+  "CropLeft", "CropRight", "CropTop", "CropBottom", "CropSoftness", "CropRetain",
+  "Distortion", "Opacity", "CompositeMode", "DynamicZoomEase", "RetimeProcess", "MotionEstimation",
+}
+local LOST_FEATURES = {"grades", "OFX", "transitions", "volume", "keyframes"}
+
+local function execute_relay(plans, skipped_non_media, warnings, confirm, cp_label)
+  local pm, mp = resolve:GetProjectManager(), project:GetMediaPool()
+  local tstart = timeline:GetStartFrame()
+  -- Check track locks on all source and destination tracks.
+  local checked_locks = {}
+  for _, p in ipairs(plans) do
+    for _, idx in ipairs({p.track_index, p.dest_track}) do
+      local lk = p.kind .. ":" .. idx
+      if not checked_locks[lk] then
+        checked_locks[lk] = true
+        if idx <= (timeline:GetTrackCount(p.kind) or 0) and try(timeline, "GetIsTrackLocked", p.kind, idx) then
+          return {ok = false, error = string.format("%s track %d is locked; unlock it before moving clips.", p.kind, idx)}
+        end
+      end
+    end
+  end
+
+  local moving_set = {}
+  for _, p in ipairs(plans) do
+    moving_set[p.it] = true
+    p.dur_tl = p.it:GetDuration()
+    p.new_end = p.new_start + p.dur_tl
+    if p.new_start < tstart then
+      return {ok = false, error = string.format(
+        "Moving '%s' on %s %d by this offset would place it before timeline start (%.2fs).",
+        tostring(p.it:GetName()), p.kind, p.track_index, (p.new_start - tstart) / fps)}
+    end
+  end
+
+  -- Check overlaps with unmoved clips on destination tracks.
+  for _, p in ipairs(plans) do
+    if p.dest_track <= (timeline:GetTrackCount(p.kind) or 0) then
+      local dest_items = clip_items(timeline, p.kind, p.dest_track)
+      for _, other in ipairs(dest_items) do
+        if not moving_set[other] and other:GetStart() < p.new_end and other:GetEnd() > p.new_start then
+          return {ok = false, error = string.format(
+            "Moving '%s' to %.2fs-%.2fs on %s %d would overlap '%s' (%.2fs-%.2fs).",
+            tostring(p.it:GetName()), (p.new_start - tstart) / fps, (p.new_end - tstart) / fps,
+            p.kind, p.dest_track, tostring(other:GetName()),
+            (other:GetStart() - tstart) / fps, (other:GetEnd() - tstart) / fps)}
+        end
+      end
+    end
+  end
+
+  -- Snapshot properties and build report.
+  local report_rows, delete_targets = {}, {}
+  for _, p in ipairs(plans) do
+    local it = p.it
+    local mpi = it:GetMediaPoolItem()
+    local src_fps = tonumber(try(mpi, "GetClipProperty", "FPS")) or fps
+    if not src_fps or src_fps <= 0 then src_fps = fps end
+    local src_in = try(it, "GetLeftOffset") or 0
+    local src_out = src_in + math.max(1, math.floor(p.dur_tl / fps * src_fps + 0.5))
+    local clip_color = try(it, "GetClipColor")
+    local enabled = try(it, "GetClipEnabled")
+    local props = {}
+    for _, k in ipairs(CARRY_PROPS) do
+      local v = try(it, "GetProperty", k)
+      if v ~= nil then props[k] = v end
+    end
+    p.mpi, p.src_in, p.src_out = mpi, src_in, src_out
+    p.clip_color, p.enabled, p.props = clip_color, enabled, props
+    delete_targets[#delete_targets + 1] = it
+
+    local carry_over = {
+      zoom = (props.ZoomX ~= nil or props.ZoomY ~= nil) and {x = props.ZoomX, y = props.ZoomY, gang = props.ZoomGang} or nil,
+      pan = (props.Pan ~= nil or props.Tilt ~= nil) and {pan = props.Pan, tilt = props.Tilt} or nil,
+      crop = (props.CropLeft ~= nil or props.CropRight ~= nil or props.CropTop ~= nil or props.CropBottom ~= nil)
+        and {left = props.CropLeft, right = props.CropRight, top = props.CropTop, bottom = props.CropBottom} or nil,
+      opacity = props.Opacity,
+      clip_color = clip_color,
+      enabled = enabled,
+      properties = props,
+    }
+    report_rows[#report_rows + 1] = {
+      index = p.index,
+      name = it:GetName(),
+      track = p.kind .. " " .. p.track_index,
+      to_track = p.kind .. " " .. p.dest_track,
+      from_seconds = (it:GetStart() - tstart) / fps,
+      to_seconds = (p.new_start - tstart) / fps,
+      duration_seconds = p.dur_tl / fps,
+      carry_over = carry_over,
+    }
+  end
+
+  if not confirm then
+    return {
+      ok = true,
+      dry_run = true,
+      timeline = timeline:GetName(),
+      clip_count = #plans,
+      clips = report_rows,
+      skipped_non_media = skipped_non_media,
+      will_be_lost = LOST_FEATURES,
+      warnings = warnings,
+      note = "Dry run only: nothing was changed. Call again with confirm=true to create a checkpoint and re-lay these clips.",
+    }
+  end
+
+  local cp = save_checkpoint(pm, project, mp, timeline, cp_label, true)
+  if not cp.ok then
+    return {ok = false, error = "Checkpoint failed: " .. tostring(cp.error)}
+  end
+
+  for _, p in ipairs(plans) do
+    while (timeline:GetTrackCount(p.kind) or 0) < p.dest_track do
+      if not timeline:AddTrack(p.kind) then
+        return {ok = false, error = "Could not add " .. p.kind .. " track " .. p.dest_track, checkpoint = cp.checkpoint}
+      end
+    end
+  end
+
+  local page = try(resolve, "GetCurrentPage")
+  if page ~= "edit" then resolve:OpenPage("edit") end
+  local del_ok = true
+  if #delete_targets > 0 then
+    del_ok = timeline:DeleteClips(delete_targets, false)
+  end
+  if not del_ok then
+    if page and page ~= "edit" then resolve:OpenPage(page) end
+    return {ok = false, error = "DeleteClips failed; checkpoint '" .. cp.checkpoint .. "' was saved.", checkpoint = cp.checkpoint}
+  end
+
+  local moved, failed, result_rows = 0, 0, {}
+  for idx, p in ipairs(plans) do
+    local info = {
+      mediaPoolItem = p.mpi,
+      startFrame = p.src_in,
+      endFrame = p.src_out,
+      recordFrame = p.new_start,
+      trackIndex = p.dest_track,
+      mediaType = (p.kind == "video" and 1 or 2),
+    }
+    local got = mp:AppendToTimeline({info})
+    local landed = got and got[1]
+    if not landed then
+      for _, cand in ipairs(clip_items(timeline, p.kind, p.dest_track)) do
+        if cand:GetStart() == p.new_start then landed = cand; break end
+      end
+    end
+    local row = report_rows[idx]
+    if landed then
+      if p.clip_color then try(landed, "SetClipColor", p.clip_color) end
+      if p.enabled ~= nil then try(landed, "SetClipEnabled", p.enabled) end
+      for _, k in ipairs(CARRY_PROPS) do
+        if p.props[k] ~= nil then try(landed, "SetProperty", k, p.props[k]) end
+      end
+      row.ok = true
+      row.landed_seconds = (landed:GetStart() - tstart) / fps
+      moved = moved + 1
+    else
+      row.ok = false
+      row.error = "AppendToTimeline did not place the clip."
+      failed = failed + 1
+    end
+    result_rows[#result_rows + 1] = row
+  end
+
+  if page and page ~= "edit" then resolve:OpenPage(page) end
+  print(string.format("[resolve-pilot] Re-laid %d / %d clips (checkpoint: %s)", moved, #plans, cp.checkpoint))
+  return {
+    ok = failed == 0,
+    dry_run = false,
+    timeline = timeline:GetName(),
+    checkpoint = cp.checkpoint,
+    moved = moved,
+    failed = failed,
+    clips = result_rows,
+    skipped_non_media = skipped_non_media,
+    will_be_lost = LOST_FEATURES,
+    warnings = warnings,
+  }
+end
+"""
+
+
+def normalize_track_specs(tracks: list[str] | None) -> list[tuple[str, int]] | None:
+    """Parse track specs like ['video:1', 'audio:1', 'V2', 'A1'] into [('video', 1), ...]."""
+    if tracks is None:
+        return None
+    if not tracks:
+        raise ValueError("tracks must not be empty (omit for all tracks)")
+    out: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for raw in tracks:
+        s = str(raw).strip().lower()
+        m = re.match(r"^(video|audio|v|a)\s*[:\s]?\s*(\d+)$", s)
+        if not m:
+            raise ValueError(f"Invalid track spec {raw!r}; use e.g. 'video:1', 'audio:1', 'V1', 'A2'.")
+        kind = "video" if m.group(1) in ("video", "v") else "audio"
+        idx = int(m.group(2))
+        if idx < 1:
+            raise ValueError(f"Track index must be >= 1, got {raw!r}")
+        pair = (kind, idx)
+        if pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
+@_snippet
+def snippet_move_clips(
+    indices: list[int],
+    track_type: str = "video",
+    track_index: int = 1,
+    by_seconds: float | None = None,
+    to_seconds: float | None = None,
+    to_track: int | None = None,
+    skip_titles_and_generators: bool = False,
+    confirm: bool = False,
+    checkpoint_label: str = "before move_clips",
+) -> str:
+    """Move clips on a track by deleting and re-appending them (dry-run by default)."""
+    track_type = _pick(track_type, ("video", "audio"), "track type")
+    idx = [int(i) for i in indices]
+    if not idx or len(set(idx)) != len(idx) or min(idx) < 0:
+        raise ValueError("indices must be a non-empty list of distinct 0-based clip indices")
+    if (by_seconds is None) == (to_seconds is None):
+        raise ValueError("give exactly one of by_seconds or to_seconds")
+    if by_seconds is not None and not math.isfinite(by_seconds):
+        raise ValueError("by_seconds must be finite")
+    if to_seconds is not None and (not math.isfinite(to_seconds) or to_seconds < 0):
+        raise ValueError("to_seconds must be >= 0")
+    dest_track = int(to_track) if to_track is not None else int(track_index)
+    if dest_track < 1:
+        raise ValueError("to_track must be >= 1")
+    return f"""-- resolve-pilot: move_clips
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}local function try(obj, method, ...)
+  local f = obj and obj[method]
+  if type(f) ~= "function" then return nil end
+  local ok, v = pcall(f, obj, ...)
+  if ok then return v end
+  return nil
+end
+{_CHECKPOINT_HELPERS}{_RELAY_CLIPS_HELPERS}
+local indices = {to_lua(idx)}
+local track_type, track_index, dest_track = {to_lua(track_type)}, {int(track_index)}, {dest_track}
+local by_s, to_s = {to_lua(by_seconds)}, {to_lua(to_seconds)}
+local skip_non_media = {to_lua(bool(skip_titles_and_generators))}
+local confirm, cp_label = {to_lua(bool(confirm))}, {to_lua(checkpoint_label)}
+local tstart = timeline:GetStartFrame()
+local items, transitions = clip_items(timeline, track_type, track_index)
+local selected, non_media = {{}}, {{}}
+for _, i in ipairs(indices) do
+  local it = items[i + 1]
+  if not it then
+    return {{ok = false, error = string.format("%s %d has %d clips (indices 0-%d); index %d does not exist.",
+      track_type, track_index, #items, #items - 1, i)}}
+  end
+  if not it:GetMediaPoolItem() then
+    non_media[#non_media + 1] = {{index = i, name = it:GetName(), track = track_type .. " " .. track_index}}
+  else
+    selected[#selected + 1] = {{index = i, it = it}}
+  end
+end
+if #non_media > 0 and not skip_non_media then
+  return {{ok = false, error = string.format(
+    "%s %d holds %d title/generator clip(s) (%s) that cannot be re-appended via API. "
+    .. "Pass skip_titles_and_generators=true to skip them and move only media clips.",
+    track_type, track_index, #non_media, tostring(non_media[1].name)),
+    titles_or_generators = non_media}}
+end
+if #selected == 0 then
+  return {{ok = false, error = "No media-backed clips selected to move.", skipped_non_media = non_media}}
+end
+table.sort(selected, function(a, b) return a.it:GetStart() < b.it:GetStart() end)
+local shift_frames
+if to_s ~= nil then
+  shift_frames = (tstart + math.floor(to_s * fps + 0.5)) - selected[1].it:GetStart()
+else
+  shift_frames = math.floor(by_s * fps + 0.5)
+end
+if shift_frames == 0 and dest_track == track_index then
+  return {{ok = false, error = "Requested move is 0 frames on the same track; nothing to do."}}
+end
+local plans = {{}}
+for _, s in ipairs(selected) do
+  plans[#plans + 1] = {{
+    kind = track_type, track_index = track_index, dest_track = dest_track,
+    index = s.index, it = s.it, new_start = s.it:GetStart() + shift_frames,
+  }}
+end
+local warnings = {{}}
+if transitions > 0 then
+  warnings[#warnings + 1] = string.format("%s %d has %d transition(s) that will be lost on re-lay.",
+    track_type, track_index, transitions)
+end
+if #non_media > 0 then
+  warnings[#warnings + 1] = string.format("Skipped %d title/generator clip(s) on %s %d; move them manually.",
+    #non_media, track_type, track_index)
+end
+return execute_relay(plans, non_media, warnings, confirm, cp_label)
+"""
+
+
+@_snippet
+def snippet_ripple_shift(
+    from_seconds: float,
+    by_seconds: float,
+    tracks: list[str] | None = None,
+    skip_titles_and_generators: bool = False,
+    confirm: bool = False,
+    checkpoint_label: str = "before ripple_shift",
+) -> str:
+    """Shift all clips starting at or after from_seconds by by_seconds across tracks (dry-run by default)."""
+    if not (math.isfinite(from_seconds) and from_seconds >= 0):
+        raise ValueError("from_seconds must be >= 0")
+    if not (math.isfinite(by_seconds) and by_seconds != 0):
+        raise ValueError("by_seconds must be finite and non-zero")
+    parsed_tracks = normalize_track_specs(tracks)
+    return f"""-- resolve-pilot: ripple_shift
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}local function try(obj, method, ...)
+  local f = obj and obj[method]
+  if type(f) ~= "function" then return nil end
+  local ok, v = pcall(f, obj, ...)
+  if ok then return v end
+  return nil
+end
+{_CHECKPOINT_HELPERS}{_RELAY_CLIPS_HELPERS}
+local from_s, by_s = {to_lua(float(from_seconds))}, {to_lua(float(by_seconds))}
+local want_tracks = {to_lua([list(t) for t in parsed_tracks] if parsed_tracks is not None else None)}
+local skip_non_media = {to_lua(bool(skip_titles_and_generators))}
+local confirm, cp_label = {to_lua(bool(confirm))}, {to_lua(checkpoint_label)}
+local tstart = timeline:GetStartFrame()
+local from_frame = tstart + math.floor(from_s * fps + 0.5)
+local shift_frames = math.floor(by_s * fps + 0.5)
+if shift_frames == 0 then
+  return {{ok = false, error = "by_seconds is less than half a frame at " .. fps .. " fps; nothing to shift."}}
+end
+local targets = {{}}
+if want_tracks then
+  for _, pair in ipairs(want_tracks) do
+    local kind, idx = pair[1], pair[2]
+    if idx > (timeline:GetTrackCount(kind) or 0) then
+      return {{ok = false, error = string.format("%s track %d does not exist.", kind, idx)}}
+    end
+    targets[#targets + 1] = {{kind, idx}}
+  end
+else
+  for _, kind in ipairs({{"video", "audio"}}) do
+    for idx = 1, (timeline:GetTrackCount(kind) or 0) do
+      targets[#targets + 1] = {{kind, idx}}
+    end
+  end
+end
+local plans, non_media, warnings = {{}}, {{}}, {{}}
+local blocked_tracks = {{}}
+for _, pair in ipairs(targets) do
+  local kind, idx = pair[1], pair[2]
+  local items, transitions = clip_items(timeline, kind, idx)
+  local track_non_media = 0
+  for i, it in ipairs(items) do
+    if it:GetStart() >= from_frame then
+      if not it:GetMediaPoolItem() then
+        track_non_media = track_non_media + 1
+        non_media[#non_media + 1] = {{index = i - 1, name = it:GetName(), track = kind .. " " .. idx}}
+      else
+        plans[#plans + 1] = {{
+          kind = kind, track_index = idx, dest_track = idx,
+          index = i - 1, it = it, new_start = it:GetStart() + shift_frames,
+        }}
+      end
+    end
+  end
+  if track_non_media > 0 then
+    blocked_tracks[#blocked_tracks + 1] = kind .. " " .. idx
+  end
+  if transitions > 0 then
+    warnings[#warnings + 1] = string.format("%s %d has %d transition(s) that will be lost on re-lay.",
+      kind, idx, transitions)
+  end
+end
+if #blocked_tracks > 0 and not skip_non_media then
+  return {{ok = false, error = string.format(
+    "Track(s) %s hold %d title/generator clip(s) at or after %.2fs that cannot be re-appended via API. "
+    .. "Pass skip_titles_and_generators=true to skip them or omit those tracks.",
+    table.concat(blocked_tracks, ", "), #non_media, from_s),
+    titles_or_generators = non_media, tracks = blocked_tracks}}
+end
+if #plans == 0 then
+  return {{ok = false, error = string.format("No media-backed clips found at or after %.2fs on the target tracks.", from_s),
+    skipped_non_media = non_media}}
+end
+if #non_media > 0 then
+  warnings[#warnings + 1] = string.format("Skipped %d title/generator clip(s); shift them manually.", #non_media)
+end
+return execute_relay(plans, non_media, warnings, confirm, cp_label)
 """
 
 

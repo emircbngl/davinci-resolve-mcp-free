@@ -18,6 +18,53 @@ Every Resolve action picks the best channel by itself — Studio API, then the l
 
 If you only have the free Blackmagic download — this is for you.
 
+## Where it stands (v0.5.0, DaVinci Resolve 21.2.1 Free on macOS)
+
+On Resolve 21.2.x Free only the slower **Console channel** works: Resolve comes to the front for about a second per call, so don't type in other apps while Claude is working. Full details: [capabilities and limitations](docs/capabilities-and-limitations.md).
+
+### ✅ Works today (used on real edits)
+- **Read the footage:** transcripts with word timings, every clip's source, position, track and media path, stills from the timeline or a source clip.
+- **Build an edit:** lay clips from a cut list with exact in/out points, record position and track (video, audio or both); delete clips; re-lay an edit to close gaps; cover jump cuts with B-roll.
+- **Organise:** clip colours, markers with notes, track names, enable/disable and lock, clip zoom and pan.
+- **Titles:** change the text of an existing Fusion title.
+- **Safety and review:** a checkpoint timeline before risky steps, preview renders, transcribing the render to review every cut, finding 1-frame gaps and overlaps.
+- **Scripted Fusion effects:** a keyframed Blur rendered correctly on 21.2.1 Free (it did not on 21.2.0).
+
+### 🧪 New, built and unit-tested, still needs a real-timeline test
+- `move_clips` / `ripple_shift`: move or shift clips safely: a dry-run report first, a checkpoint before acting, and a list of what will be lost.
+- `duplicate_title`: copy a title onto a free track without disturbing V1.
+- `reset_console`: reopen and clear the Console when it stops answering; read-only calls retry once automatically.
+- Track-aware append and `close_gaps` for the 1-frame gaps from 30 fps footage on 24 fps timelines.
+- Preview and queued renders reset the output size to the timeline and delete only their own job.
+- Local audio tools (ffmpeg): `measure_loudness`, dialogue levelling, music ducking.
+- Blurred backgrounds for vertical photos and video (ffmpeg).
+
+### ⛔ Not possible through Resolve's API (with workarounds)
+| Limitation | Workaround |
+|---|---|
+| Clips can't be moved in place; re-laying loses grades, OFX, transitions, volume and keyframes | Re-lay before hand work, or use `move_clips` and read its dry-run report |
+| No transitions or fades | Select the clips and press Cmd+T |
+| No clip or track volume, no Fairlight effects, no loudness reading | Prepare the audio with the ffmpeg tools, then import it |
+| Power Bin items are invisible to scripts | Keep intro, outro and title assets as files and import them by path |
+| Deliver settings can't be read back | Renders reset to the timeline size; check custom presets after a preview |
+| The fast file bridge can't start on Free 21.1.2+ | The Console channel is used instead (slower, needs Resolve in front briefly) |
+| Dragging clips or typing timecode through UI automation doesn't work | Clicks and menus work; moves are done by script |
+
+### 🛠 Still working on
+- Live tests of everything in the 🧪 list on a real 21.2.1 timeline.
+- Transitions by importing an FCPXML overlay, once we confirm Resolve keeps the dissolves.
+- Per-speaker dialogue levelling using transcript timings.
+- Fewer, grouped tools, to cut the context cost for agents.
+
+
+### Local audio preparation
+
+`measure_loudness(path)` measures integrated LUFS, true peak and loudness range using ffmpeg. `prepare_dialogue_audio(path, output_path)` writes a compressed, loudness-normalised WAV; it processes the whole first audio stream and cannot separate speakers. `prepare_music_audio(path, output_path, dialogue_path=None, gain_db=-18)` writes a quieter music WAV, optionally ducking it using a dialogue file that starts at the same timeline position. Both outputs must be new `.wav` files; import and align them in Resolve, then listen and check the final render's loudness. Processing is local and requires ffmpeg.
+
+`create_blurred_background(path, output_path)` creates a centrally cropped and blurred PNG or silent MP4 to place below the original clip. The default output is 1920 × 1080; width, height and blur are configurable.
+
+Resolve 21.2.1 Free selects the console channel; a limited live check confirmed console access and a scripted Blur in a still export (see the changelog for scope).
+
 ## Installation
 
 ```bash
@@ -149,15 +196,18 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 <!-- verified-matrix:start -->
 | Tool | Reaches Resolve through | Run in real Resolve | Covered |
 |---|---|---|---|
-| `resolve_pilot_status` | bridge heartbeat, Resolve's process | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | channel switches from manual to bridge<br>21.2.0: channel is console |
+| `resolve_pilot_status` | bridge heartbeat, Resolve's process | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window)<br>✅ 21.2.1 Free, macOS (Console window) | channel switches from manual to bridge<br>21.2.0: channel is console<br>21.2.1: detected 21.2.1 Free and selected console |
 | `setup_bridge` | Resolve's Scripts folder | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | install into Workspace › Scripts, status; start with the bridge already running and from a closed Resolve (the menu click: tests only)<br>21.2.0: start with Resolve open: the Console answers, no bridge |
+| `reset_console` | macOS UI | not yet | reopen, clear and verify Lua on macOS |
 | `export_fcpxml` | a file you import | ✅ 20.3 Free, macOS (file import) | imported with import_timeline: clips, dissolves, the music bed on its own audio track; a 198-clip cut of 10 phone clips frame for frame, turned sources arriving turned and zoomed to fit |
 | `export_srt` | a file you import | ✅ 20.3 Free, macOS (file import) | non-ASCII captions |
-| `get_resolve_state` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | <br>21.2.0: 198 clips with their sources; markers |
+| `get_resolve_state` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window)<br>✅ 21.2.1 Free, macOS (Console window) | <br>21.2.0: 198 clips with their sources; markers<br>21.2.1: empty scratch project and timeline list |
 | `import_timeline` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | FCPXML from export_fcpxml; paths with spaces, # and non-ASCII; with plan_id a 198-clip cut passes, a wrong frame rate is named<br>21.2.0: the 198-clip cut with plan_id: every clip on the plan's frames |
 | `import_media` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | bins, files already in the bin reused<br>21.2.0: two files into a new bin |
 | `append_clips` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | new timeline, exact source ranges, 23.976 into 24, audio on A2 at a record time<br>21.2.0: a new timeline from three source ranges |
 | `remove_clips` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | ripple delete<br>21.2.0: ripple delete of one clip |
+| `move_clips` | Studio API · bridge · Console window · paste Lua | not yet | dry-run report, checkpoint creation, re-lay and property carry-over on a scratch timeline |
+| `ripple_shift` | Studio API · bridge · Console window · paste Lua | not yet | multi-track shift, title/generator guard, checkpoint and re-lay on a scratch timeline |
 | `add_markers` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | seconds and frames on a 24 fps timeline; a second marker on the same frame is skipped. 23.976 / 29.97 DF not yet<br>21.2.0: seconds; a note with Turkish letters read back |
 | `add_quality_markers` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | re-runs replace only their own markers<br>21.2.0: markers from a file's silent stretch |
 | `set_clip_color` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | that run found transitions being colored too; fixed since, not re-run yet<br>21.2.0: three clips |
@@ -167,11 +217,12 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 | `apply_lut` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | a LUT from outside Resolve's LUT folder, copied in; the built-in hlg-to-rec709 on 198 phone HDR clips (37-41 dB against Apple's own conversion), an SDR timeline left alone<br>21.2.0: the built-in hlg-to-rec709 on 198 clips, looked at with timeline_frames |
 | `queue_render` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | known preset queued, an unknown one lists the presets; format / codec / size / range: a 3 s 1080×1920 H.264 MP4<br>21.2.0: a 2 s H.264 MP4, rendered and probed |
 | `open_page` | Studio API · bridge · Console window · paste Lua · macOS UI | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | all seven pages<br>21.2.0: color, edit, deliver, media |
-| `run_lua` | bridge · Console window | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | results and errors; `return _G` does not hang. print capture and request globals were reworked since, not re-run yet<br>21.2.0: values, print output, Lua errors; a 370 KB answer in seven parts |
+| `run_lua` | bridge · Console window | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window)<br>✅ 21.2.1 Free, macOS (Console window) | results and errors; `return _G` does not hang. print capture and request globals were reworked since, not re-run yet<br>21.2.0: values, print output, Lua errors; a 370 KB answer in seven parts<br>21.2.1: version, project list, imports, audio property and Fusion blur still |
 | `send_keystroke` | macOS UI | not yet | keystrokes reach Resolve only when it is frontmost |
 | `menu_pick` | macOS UI | ✅ 20.3 Free, macOS (macOS UI) | Workspace › Scripts › ResolvePilotBridge |
 | `add_subtitles` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | timelines starting at 0 and at 01:00:00:00; a plan's 176 captions, each within a frame of the file<br>21.2.0: a plan's 176 captions, then replaced |
 | `add_title` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | overlay above V1, the edit left alone<br>21.2.0: Turkish letters, seen in a frame |
+| `duplicate_title` | Studio API · bridge · Console window · paste Lua | not yet | duplicate Text+ and compound-clip titles onto a free track above V1 |
 | `checkpoint` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | save, list, restore, .drp backup<br>21.2.0: save, list, restore, .drp backup |
 | `grade_clips` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | CDL grade, copy, reset; change measured on exported frames<br>21.2.0: saturation 0, measured on exported frames and seen |
 | `make_format_version` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | 9:16 copy of a 16:9 edit, rendered filled edge to edge<br>21.2.0: 9:16 copy |

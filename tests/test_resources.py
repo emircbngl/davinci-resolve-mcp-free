@@ -168,7 +168,7 @@ def test_every_tool_that_needs_resolve_is_in_the_live_ledger():
     # What was also run through the Console window on 21.2 is listed with the same tools.
     assert set(verified.LIVE_CONSOLE) <= set(verified.LIVE)
     also = tools["run_lua"]["verified_live"]["also"]
-    assert [(a["resolve"], a["channel"]) for a in also] == [("21.2.0 Free", "console")]
+    assert ("21.2.0 Free", "console") in [(a["resolve"], a["channel"]) for a in also]
     assert "also" not in tools["screenshot_resolve"]["verified_live"]
     assert tools["send_keystroke"]["verified_live"] is None
     assert tools["probe_media"]["verified_live"] is None
@@ -179,3 +179,12 @@ def test_readme_matrix_is_up_to_date():
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     block = verified.readme_block(mcp_server.capabilities()["tools"])
     assert block in readme, "Run: python -m resolve_pilot.verified README.md"
+
+
+def test_21_2_1_live_records_cover_only_checked_tools():
+    from resolve_pilot import verified
+    for name in ("resolve_pilot_status", "get_resolve_state", "run_lua"):
+        assert any(row["resolve"] == "21.2.1 Free" and row["channel"] == "console"
+                   for row in verified.entry(name)["also"])
+    assert not any(row["resolve"] == "21.2.1 Free"
+                   for row in verified.entry("queue_render")["also"])

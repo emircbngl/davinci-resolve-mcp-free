@@ -416,3 +416,33 @@ def test_studio_twins_answer_in_the_same_shape(live_bridge, files, no_studio, mo
     assert _shape(st_imp) == _shape(lua_imp)
     assert _shape(st_app) == _shape(lua_app)
     assert _shape(st_rm) == _shape(lua_rm)
+
+
+@needs_luajit
+def test_append_uses_target_track_end_and_actual_end_for_adjacent_clips(live_bridge, files, no_studio):
+    bridge.exec_lua("local mp=mock.project.pool; local orig=mp.AppendToTimeline; "
+                    "mp.AppendToTimeline=function(self, specs) local r=orig(self,specs); "
+                    "for _,it in ipairs(r) do it.dur=it.dur-1 end; return r end")
+    clip = mcp_server.ClipIn
+    result = mcp_server.append_clips([
+        clip(source=files['a.mov'], media='video', track=2, duration_seconds=1,
+             record_seconds=0),
+        clip(source=files['b.mov'], media='video', track=2, duration_seconds=1,
+             record_seconds=1),
+        clip(source=files['a.mov'], media='video', track=2, duration_seconds=1),
+    ], new_timeline='Short', close_gaps=True)
+    assert result['ok'], result
+    items = [row['items'][0] for row in result['clips']]
+    assert items[1]['start_frame'] == items[0]['end_frame']
+    assert items[2]['start_frame'] == items[1]['end_frame']
+
+
+@needs_luajit
+def test_append_to_empty_track_ignores_other_tracks_end(live_bridge, files, no_studio):
+    clip = mcp_server.ClipIn
+    result = mcp_server.append_clips([
+        clip(source=files['a.mov'], media='video', track=1, duration_seconds=2),
+        clip(source=files['b.mov'], media='video', track=2, duration_seconds=1),
+    ], new_timeline='Tracks')
+    assert result['ok'], result
+    assert result['clips'][1]['items'][0]['start_seconds'] == 0

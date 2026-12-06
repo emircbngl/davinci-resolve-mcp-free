@@ -112,10 +112,21 @@ LIVE_CONSOLE: dict[str, str] = {
     "render_status": "an empty queue; a job until it is complete",
 }
 
+# A small, separate 21.2.1 check, not a claim that the whole 21.2.0 matrix was repeated.
+LIVE_CONSOLE_21_2_1: dict[str, str] = {
+    "resolve_pilot_status": "detected 21.2.1 Free and selected console",
+    "get_resolve_state": "empty scratch project and timeline list",
+    "run_lua": "version, project list, imports, audio property and Fusion blur still",
+}
+
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "reset_console": "reopen, clear and verify Lua on macOS",
     "send_keystroke": "keystrokes reach Resolve only when it is frontmost",
     "open_ai_feature": "Studio-only features in Free answer ok: false and leave no dialog open",
+    "move_clips": "dry-run report, checkpoint creation, re-lay and property carry-over on a scratch timeline",
+    "ripple_shift": "multi-track shift, title/generator guard, checkpoint and re-lay on a scratch timeline",
+    "duplicate_title": "duplicate Text+ and compound-clip titles onto a free track above V1",
 }
 
 UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "
@@ -136,6 +147,9 @@ def entry(name: str) -> dict[str, Any] | None:
     out = asdict(check)
     if name in LIVE_CONSOLE:
         out["also"] = [asdict(LiveCheck("21.2.0 Free", "macOS", "console", LIVE_CONSOLE[name]))]
+    if name in LIVE_CONSOLE_21_2_1:
+        out.setdefault("also", []).append(asdict(LiveCheck(
+            "21.2.1 Free", "macOS", "console", LIVE_CONSOLE_21_2_1[name])))
     return out
 
 
@@ -165,6 +179,9 @@ def markdown_table(tools: dict[str, dict[str, Any]]) -> str:
             if name in LIVE_CONSOLE:
                 ran += "<br>✅ 21.2.0 Free, macOS (Console window)"
                 covered += f"<br>21.2.0: {LIVE_CONSOLE[name]}"
+            if name in LIVE_CONSOLE_21_2_1:
+                ran += "<br>✅ 21.2.1 Free, macOS (Console window)"
+                covered += f"<br>21.2.1: {LIVE_CONSOLE_21_2_1[name]}"
         else:
             ran, covered = "not yet", NOT_YET.get(name, "")
         rows.append(f"| `{name}` | {via} | {ran} | {covered} |")

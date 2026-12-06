@@ -32,10 +32,10 @@ def test_tool_hints_match_what_the_tools_do():
 # register (or a stray one) must fail here, not in an agent session.
 EXPECTED_TOOLS = {
     # session
-    "resolve_pilot_status", "get_workflow_guide", "setup_bridge",
+    "resolve_pilot_status", "get_workflow_guide", "setup_bridge", "reset_console",
     # analyze
     "probe_media", "detect_scenes", "detect_beats", "transcribe_audio", "analyze_quality",
-    "scan_speech", "scan_folder",
+    "scan_speech", "scan_folder", "measure_loudness", "prepare_dialogue_audio", "prepare_music_audio", "create_blurred_background",
     # see
     "grab_frames", "scene_frames", "read_video", "screenshot_resolve", "timeline_frames",
     # plan
@@ -44,9 +44,9 @@ EXPECTED_TOOLS = {
     "export_fcpxml", "export_srt", "render_preview",
     # resolve
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
-    "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
+    "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "duplicate_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
     # live timeline building
-    "import_media", "append_clips", "remove_clips",
+    "import_media", "append_clips", "remove_clips", "move_clips", "ripple_shift",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -56,7 +56,7 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 52
+    assert len(EXPECTED_TOOLS) == 60
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
@@ -121,6 +121,8 @@ def test_version_compare_for_the_21_1_note():
     assert not mcp_server._version_at_least(None, 21, 1)
     assert mcp_server._version_at_least("21.1.2", 21, 1, 2)
     assert mcp_server._version_at_least("21.2", 21, 1, 2)
+    assert mcp_server._version_at_least("21.2.1", 21, 1, 2)
+    assert not mcp_server.resolve_app.file_bridge_possible("21.2.1", False)
     assert not mcp_server._version_at_least("21.1.1", 21, 1, 2)
     assert not mcp_server._version_at_least("21.1", 21, 1, 2)
 
@@ -242,4 +244,4 @@ def test_advertised_schemas_carry_no_generated_titles():
         assert "\n    " not in (t["description"] or ""), name  # docstring indentation removed
     # A parameter that is itself called "title" survives.
     assert "title" in listed["create_plan"]["inputSchema"]["properties"]
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 50_000
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 55_000
