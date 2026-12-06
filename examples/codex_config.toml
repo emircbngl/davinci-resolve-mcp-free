@@ -1,0 +1,14 @@
+# Add to ~/.codex/config.toml (global) or .codex/config.toml (project).
+# On Windows, point command at 'C:\ABSOLUTE\PATH\TO\davinci-resolve-mcp-free\.venv\Scripts\resolve-pilot.exe'.
+# Raise tool_timeout_sec above the 60 s default for long transcriptions, timeline imports, or scene analysis.
+
+[mcp_servers.resolve-pilot]
+command = "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+args = []
+startup_timeout_sec = 30
+tool_timeout_sec = 300
+
+[mcp_servers.resolve-pilot.env]
+# RESOLVE_PILOT_HOME = "/ABSOLUTE/PATH/TO/custom-state-dir"
+# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 52).
+# RESOLVE_PILOT_TOOLSET = "core"

@@ -96,7 +96,7 @@ def perform(
     lua_code: str,
     studio_fn: Callable[[], dict[str, Any]] | None,
     prefer: str = "auto",
-    timeout: float = 60.0,
+    timeout: float = 45.0,
 ) -> dict[str, Any]:
     """Run one action and return its result dict, tagged with ``channel``."""
     channel = choose_channel(prefer, studio_supported=studio_fn is not None)

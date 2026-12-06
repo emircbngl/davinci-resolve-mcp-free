@@ -130,11 +130,13 @@ def queue_render_job(
     """Queue one render job for the current timeline. Returns job id or None."""
     import os
     p = _current_project()
-    p.LoadRenderPreset(preset)
+    if not p.LoadRenderPreset(preset):
+        return None
     settings: dict[str, Any] = {"TargetDir": os.path.expanduser(target_dir)}
     if custom_name:
         settings["CustomName"] = custom_name
-    p.SetRenderSettings(settings)
+    if not p.SetRenderSettings(settings):
+        return None
     return p.AddRenderJob()
 
 
@@ -334,7 +336,8 @@ def render_current_timeline(preset: str = "H.264 Master", target_dir: str = "~/D
     settings: dict[str, Any] = {"TargetDir": os.path.expanduser(target_dir)}
     if custom_name:
         settings["CustomName"] = custom_name
-    p.SetRenderSettings(settings)
+    if not p.SetRenderSettings(settings):
+        return {"ok": False, "error": "Resolve refused these render settings (check the size for this codec)."}
     job = p.AddRenderJob()
     if not job:
         return {"ok": False, "error": "AddRenderJob failed. Check the Deliver page."}
@@ -372,7 +375,7 @@ def apply_lut_report(lut_path: str, track: int = 1, node_index: int = 1,
     return out
 
 
-_PLAYHEAD_PAGES = ("cut", "edit", "color", "fairlight", "deliver")
+_PLAYHEAD_PAGES = ("cut", "edit", "color", "fairlight")
 
 
 def frames_to_timecode(total: int, fps: float, drop_frame: bool) -> str:
@@ -598,7 +601,20 @@ def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: s
         created = True
         if new_timeline_fps:
             _call(tl, "SetSetting", "useCustomSettings", "1")
-            fps_applied = bool(_call(tl, "SetSetting", "timelineFrameRate", str(new_timeline_fps)))
+            set_ok = bool(_call(tl, "SetSetting", "timelineFrameRate", str(new_timeline_fps)))
+            got = _num(_try(tl.GetSetting, "timelineFrameRate"))
+            # A true set with an empty readback is a host that does not echo the
+            # rate (the test fake). A false set, or a number that is not the one
+            # asked for, means Resolve kept another rate: append nothing.
+            if not set_ok or (got is not None and abs(got - float(new_timeline_fps)) > 0.01):
+                kept = got if got is not None else (_num(project.GetSetting("timelineFrameRate")) or 24.0)
+                return {"ok": False, "appended": 0, "failed": 0, "clips": [],
+                        "error": f"Resolve kept timeline '{tl.GetName()}' at {kept:g} fps; "
+                                 f"it refused the requested {float(new_timeline_fps):g}. "
+                                 "Nothing was appended.",
+                        "timeline": {"name": tl.GetName(), "created": True, "fps": kept,
+                                     "fps_applied": False, "requested_fps": new_timeline_fps}}
+            fps_applied = True
     elif timeline:
         tl = find_timeline(timeline)
         if tl is None:
@@ -793,10 +809,16 @@ def add_subtitles(srt_path: str, replace: bool = False) -> dict[str, Any]:
         page = resolve.GetCurrentPage()
         if page != "edit":
             resolve.OpenPage("edit")
-        tl.DeleteClips(existing, False)
+        deleted_ok = tl.DeleteClips(existing, False)
         if page and page != "edit":
             resolve.OpenPage(page)
-        removed = len(existing) - len(tl.GetItemListInTrack("subtitle", 1) or [])
+        left = tl.GetItemListInTrack("subtitle", 1) or []
+        removed = len(existing) - len(left)
+        if left:
+            return {"ok": False, "error": (
+                f"Subtitle track 1 could not be cleared (DeleteClips returned {deleted_ok}); "
+                f"{len(left)} captions are still there. Nothing was added."),
+                "removed": removed, "timeline": tl.GetName()}
     # Subtitles land at the playhead: park it on the first frame, then put it back.
     # Never pass frame ranges for a subtitle item: that crashes Resolve 20.3.
     playhead = tl.GetCurrentTimecode()

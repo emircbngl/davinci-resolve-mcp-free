@@ -149,9 +149,15 @@ function Timeline:GetEndFrame()
   return last
 end
 -- "" = follows the project settings. The frame rate can only change while empty.
+-- mock.reject_fractional_frame_rate: a dotted rate ("23.976") is refused and not
+-- stored, which is what Resolve 21.2.0 Free does for a fractional timelineFrameRate.
 function Timeline:GetSetting(key) return self.settings[key] or "" end
 function Timeline:SetSetting(key, value)
   if key == "timelineFrameRate" and self:GetEndFrame() > self.start then return false end
+  if key == "timelineFrameRate" and mock.reject_fractional_frame_rate
+      and tostring(value):find(".", 1, true) then
+    return false
+  end
   self.settings[key] = value
   return true
 end
@@ -483,6 +489,7 @@ function Project:GetRenderJobStatus(id)
 end
 -- Copies mock.png_path (a real PNG set by the test) and records the playhead it saw.
 function Project:ExportCurrentFrameAsStill(path)
+  if resolve.page == "deliver" then return false end -- fails on Deliver (measured on 21.2.0 Free)
   local src = mock.png_path and io.open(mock.png_path, "rb")
   local f = io.open(path, "wb")
   if not (src and f) then return false end
