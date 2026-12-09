@@ -3,29 +3,44 @@ from __future__ import annotations
 
 import platform
 from pathlib import Path
+from typing import NamedTuple
 
+# Blackmagic's installer puts Resolve in a folder of its own; the Mac App Store (or a user
+# who moved it) puts it straight into /Applications. The installer's places come first.
 MAC_RESOLVE_APPS = (
     Path("/Applications/DaVinci Resolve/DaVinci Resolve.app"),
     Path("/Applications/DaVinci Resolve Studio/DaVinci Resolve Studio.app"),
+    Path("/Applications/DaVinci Resolve.app"),
+    Path("/Applications/DaVinci Resolve Studio.app"),
 )
 
 
-def installed() -> tuple[str | None, bool]:
-    """Installed Resolve version and whether it is Studio.
+class Installed(NamedTuple):
+    version: str | None
+    studio: bool
+    # Bought through the Mac App Store: sandboxed, its Workspace > Scripts lists only
+    # scripts inside its container (measured on 20.3.2 Free).
+    app_store: bool = False
 
-    (None, False) off macOS or if unknown; with both editions installed, Free is reported.
+
+def installed() -> Installed:
+    """Installed Resolve version, whether it is Studio and whether it came from the App Store.
+
+    (None, False, False) off macOS or if unknown. With several installed, the first of
+    MAC_RESOLVE_APPS is reported: Free before Studio, Blackmagic's installer before the
+    App Store.
     """
     if platform.system() != "Darwin":
-        return None, False
+        return Installed(None, False)
     import plistlib
     for app in MAC_RESOLVE_APPS:
         try:
             with open(app / "Contents" / "Info.plist", "rb") as f:
                 found = str(plistlib.load(f).get("CFBundleShortVersionString") or "") or None
-            return found, "Studio" in app.name
+            return Installed(found, "Studio" in app.name, (app / "Contents" / "_MASReceipt").exists())
         except (OSError, plistlib.InvalidFileException):
             continue
-    return None, False
+    return Installed(None, False)
 
 
 def version_at_least(text: str | None, major: int, minor: int, patch: int = 0) -> bool:

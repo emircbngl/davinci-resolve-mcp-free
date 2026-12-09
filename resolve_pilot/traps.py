@@ -269,6 +269,42 @@ TRAPS: tuple[Trap, ...] = (
         tools=("append_clips", "run_lua"),
         lua_methods=("AppendToTimeline",),
     ),
+    Trap(
+        id="mac-app-store-scripts-in-container",
+        title="Resolve from the Mac App Store does not list the bridge in Workspace > Scripts",
+        symptom="After setup_bridge install, Workspace > Scripts says No Scripts (or lists "
+                "nothing of resolve-pilot's), and a click on ResolvePilotBridge never "
+                "lands.",
+        cause="The App Store build (com.blackmagic-design.DaVinciResolveLite, in "
+              "/Applications/DaVinci Resolve.app) runs sandboxed: its Lua HOME is "
+              "~/Library/Containers/com.blackmagic-design.DaVinciResolveLite/Data, and "
+              "Workspace > Scripts lists only the scripts inside that container. Its Lua could "
+              "still read and write ~/.resolve-pilot/bridge, so the bridge runs once started.",
+        handling="resolve_pilot_status reports resolve_app_store and says to start the bridge "
+                 "from Workspace > Console with setup_bridge's console_command (a dofile of "
+                 "the installed script); setup_bridge start does not click the menu there and "
+                 "hands back that line instead. If the bridge cannot write its folder, use "
+                 "channel='console'.",
+        source="measured",
+        measured_on="Resolve 20.3.2 Free (Mac App Store), macOS",
+        tools=("setup_bridge", "resolve_pilot_status"),
+    ),
+    Trap(
+        id="menus-in-resolves-language",
+        title="Resolve's menus are in the language of its interface",
+        symptom="Menu clicks by English name fail on a Resolve set to another language; with "
+                "the Console closed, the console channel used to end with \"the windows kept "
+                "changing\".",
+        cause="Menu titles follow Resolve's interface language: in Spanish Workspace > Scripts "
+              "> Console is Área de trabajo > Secuencias de comandos > Consola de comandos.",
+        handling="menu_pick and the console channel try the Spanish titles of Workspace, "
+                 "Scripts and Console after the English ones, choosing by the titles Resolve's "
+                 "menu bar shows. Other menus and languages are clicked by the names given: "
+                 "pass them in Resolve's language.",
+        source="measured",
+        measured_on="Resolve 20.3.2 Free (Mac App Store) in Spanish, macOS",
+        tools=("menu_pick", "setup_bridge"),
+    ),
 )
 
 _BY_ID = {t.id: t for t in TRAPS}

@@ -187,3 +187,55 @@ def test_dialog_features_say_the_user_still_has_to_finish(monkeypatch, name):
     monkeypatch.setattr(ai_features, "_wait", lambda _ms: None)
     out = getattr(ai_features, name)()
     assert out["ok"] is True and out["completed"] is False and out["next_step"]
+
+
+# ── Resolve in another language ──────────────────────────────────────────────
+
+# Resolve 20.3.2 Free with its menus in Spanish, as System Events read them.
+SPANISH_BAR = ("Apple\nDaVinci Resolve\nArchivo\nEdición\nRecortar\nLínea de tiempo\nClip\n"
+               "Marcar\nVer\nReproducir\nFusion\nColor\nFairlight\nÁrea de trabajo\nAyuda")
+ENGLISH_BAR = ("Apple\nDaVinci Resolve\nFile\nEdit\nTrim\nTimeline\nClip\nMark\nView\n"
+               "Playback\nFusion\nColor\nFairlight\nWorkspace\nHelp")
+
+
+def _menus_in(monkeypatch, bar: str) -> list[str]:
+    scripts: list[str] = []
+
+    def run(script, **_k):
+        scripts.append(script)
+        return bar if "menu bar item of menu bar 1) as text" in script else ""
+    monkeypatch.setattr(applescript, "focus_resolve", lambda: True)
+    monkeypatch.setattr(applescript, "osascript", run)
+    return scripts
+
+
+def test_english_menu_titles_are_clicked_in_spanish(monkeypatch):
+    scripts = _menus_in(monkeypatch, SPANISH_BAR)
+    applescript.menu_pick(["Workspace", "Scripts", "ResolvePilotBridge"])
+    assert ('click menu item "ResolvePilotBridge" of menu 1 of menu item "Secuencias de comandos" '
+            'of menu 1 of menu bar item "Área de trabajo" of menu bar 1') in scripts[-1]
+    assert applescript.localize_menu_path(["Workspace", "Console"]) == ["Área de trabajo", "Consola de comandos"]
+
+
+def test_menu_titles_stay_as_given_where_resolve_shows_them(monkeypatch):
+    _menus_in(monkeypatch, ENGLISH_BAR)
+    assert applescript.localize_menu_path(["Workspace", "Console"]) == ["Workspace", "Console"]
+    _menus_in(monkeypatch, SPANISH_BAR)
+    # already in Resolve's language
+    assert applescript.localize_menu_path(["Área de trabajo", "Consola de comandos"]) == [
+        "Área de trabajo", "Consola de comandos"]
+
+
+def test_a_path_with_no_known_title_is_not_looked_up(monkeypatch):
+    scripts = _menus_in(monkeypatch, SPANISH_BAR)
+    assert applescript.localize_menu_path(["File", "Import", "Timeline…"]) == ["File", "Import", "Timeline…"]
+    assert scripts == []
+
+
+def test_resolve_from_the_app_store_counts_as_resolve_in_front(monkeypatch):
+    # Measured on 20.3.2 Free from the Mac App Store: lsappinfo calls it ...DaVinciResolveLite,
+    # and every menu click used to stop at "did not become frontmost".
+    monkeypatch.setattr(applescript, "osascript", lambda *_a, **_k: "")
+    monkeypatch.setattr(applescript, "frontmost_bundle_id", lambda: "com.blackmagic-design.DaVinciResolveLite")
+    assert applescript.focus_resolve(timeout=0, poll=0) is True
+    assert not applescript.is_resolve("com.blackmagic-design.DaVinciRemotePanel") and not applescript.is_resolve(None)

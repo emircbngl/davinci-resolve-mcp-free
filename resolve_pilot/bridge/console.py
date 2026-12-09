@@ -46,7 +46,12 @@ from resolve_pilot.bridge.client import (
 )
 from resolve_pilot.lua_snippets.library import lua_string
 from resolve_pilot.ui_automation import applescript, ax, keys
-from resolve_pilot.ui_automation.applescript import RESOLVE_BUNDLE_ID, UIAutomationError
+from resolve_pilot.ui_automation.applescript import (
+    RESOLVE_BUNDLE_ID,
+    RESOLVE_BUNDLE_IDS,
+    UIAutomationError,
+    is_resolve,
+)
 from resolve_pilot.ui_automation.permissions import permission_hint
 
 OFF_VALUES = ("0", "off", "false", "no")
@@ -100,6 +105,29 @@ on consoleAreas(w)
 end consoleAreas
 '''
 
+
+def _menu_list(paths: list[list[str]]) -> str:
+    """Menu paths as an AppleScript list of lists of strings."""
+    return "{" + ", ".join("{" + ", ".join(applescript._as_quoted(t) for t in p) + "}"
+                           for p in paths) + "}"
+
+
+# Workspace > Console, in whichever language Resolve shows its menus (MENU_TITLES). A menu
+# that is not there is reported, not clicked: the error would read like windows changing.
+_OPEN = '''
+on openConsole()
+	tell application "System Events" to tell process "Resolve"
+		repeat with t in __CONSOLE_MENUS__
+			if exists menu item (item 2 of t) of menu 1 of menu bar item (item 1 of t) of menu bar 1 then
+				click menu item (item 2 of t) of menu 1 of menu bar item (item 1 of t) of menu bar 1
+				return true
+			end if
+		end repeat
+	end tell
+	return false
+end openConsole
+'''.replace("__CONSOLE_MENUS__", _menu_list(applescript.menu_paths(["Workspace", "Console"])))
+
 _PROBE = '''
 tell application "System Events"
 	if not (exists process "Resolve") then return "NOTRUNNING"
@@ -124,7 +152,7 @@ end tell
 # Return itself is pressed from here, for Resolve's process alone (``keys.press_return``):
 # the script hands back READY and the process id. A key press of System Events goes to
 # whichever app is in front at that instant, so it is only the second choice.
-_TYPE = _FIND + '''
+_TYPE = _FIND + _OPEN + '''
 on run
 	set state to "NOTFRONT"
 	repeat 4 times
@@ -163,7 +191,7 @@ on attempt(theText)
 	tell application "System Events" to tell process "Resolve"
 		if steady < 3 then return "NOTFRONT"
 		if (my consoleWindow()) is 0 then
-			click menu item "Console" of menu 1 of menu bar item "Workspace" of menu bar 1
+			if not (my openConsole()) then return "NOCONSOLE"
 			repeat 30 times
 				delay 0.1
 				if (my consoleWindow()) is not 0 then exit repeat
@@ -340,7 +368,7 @@ class _Front:
         """Resolve is about to be brought forward: whose place does it take?"""
         self._forward = True
         now = _frontmost()
-        if now and now != RESOLVE_BUNDLE_ID:
+        if now and not is_resolve(now):
             self._back = now   # also when another app was owed: the user is here now
 
     def end(self) -> None:
@@ -355,7 +383,7 @@ class _Front:
                 return
         # Given back at once. An app owed from an earlier request only gets the front if
         # Resolve still has it: otherwise the user went somewhere else, and stays there.
-        if self._forward or _frontmost() == RESOLVE_BUNDLE_ID:
+        if self._forward or is_resolve(_frontmost()):
             _activate(back)
 
     def owe(self, app: str, hold: float) -> None:
@@ -376,7 +404,7 @@ class _Front:
             try:
                 with file_lock(bridge_dir() / "console.lock", 0.0):
                     # In another app by now: the user went there, and stays there.
-                    if _frontmost() == RESOLVE_BUNDLE_ID:
+                    if is_resolve(_frontmost()):
                         _activate(app)
             except LockTimeout:
                 # Another resolve-pilot session is typing: Resolve has to stay in front for
@@ -391,21 +419,30 @@ class _Front:
         """The server is going away: hand the front back now."""
         app = self.take()
         try:
-            if app and _frontmost() == RESOLVE_BUNDLE_ID:
+            if app and is_resolve(_frontmost()):
                 _activate(app, settle_seconds=0.0)
         except (UIAutomationError, OSError):
             pass
 
 
+def _running_resolve() -> tuple[str, int] | None:
+    """The running Resolve's bundle id and process id, or None when it is not running."""
+    for bundle in RESOLVE_BUNDLE_IDS:
+        try:
+            out = subprocess.run(["lsappinfo", "info", "-only", "pid", "-app", bundle],
+                                 capture_output=True, text=True, timeout=2.0, check=False).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        found = re.search(r'"pid"\s*=\s*(\d+)', out)
+        if found:
+            return bundle, int(found.group(1))
+    return None
+
+
 def _resolve_pid() -> int | None:
     """Resolve's process id, or None when it is not running."""
-    try:
-        out = subprocess.run(["lsappinfo", "info", "-only", "pid", "-app", RESOLVE_BUNDLE_ID],
-                             capture_output=True, text=True, timeout=2.0, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    found = re.search(r'"pid"\s*=\s*(\d+)', out)
-    return int(found.group(1)) if found else None
+    running = _running_resolve()
+    return running[1] if running else None
 
 
 _NOT_HERE = object()   # the Console cannot be reached in the background: use the other way
@@ -589,7 +626,8 @@ def _check() -> ConsoleStatus:
         return ConsoleStatus(False, False, "Turned off with RESOLVE_PILOT_CONSOLE.")
     if platform.system() != "Darwin":
         return ConsoleStatus(False, False, "Typing into Resolve's Console for the user is macOS only.")
-    automatic = not resolve_app.file_bridge_possible(*resolve_app.installed())
+    # version and studio; whether it came from the App Store does not change Lua's file access
+    automatic = not resolve_app.file_bridge_possible(*resolve_app.installed()[:2])
     try:
         found = _probe()
     except UIAutomationError as e:
@@ -647,9 +685,10 @@ _TYPE_ERRORS = {
     "NOTFRONT": "DaVinci Resolve did not stay in front, so nothing was typed. This channel needs "
                 "Resolve in front for about a second: if the user is working in another app, ask "
                 "them to pause, then try again. (Or Resolve is hidden behind a full-screen app.)",
-    "NOCONSOLE": "Resolve's Console window could not be opened (Workspace > Console). Open a "
-                 "project in Resolve first; with Resolve in another language than English, open "
-                 "the Console by hand once.",
+    "NOCONSOLE": "Resolve's Console window could not be opened (Workspace > Console; in Spanish "
+                 "Área de trabajo > Consola de comandos). Open a project in Resolve first; with "
+                 "Resolve's menus in another language, open the Console by hand once and leave "
+                 "it open.",
     "NOFOCUS": "The Console's input did not take the keyboard focus, so Return was not pressed "
                "and nothing ran. " + MODAL_HINT,
     "UNSTEADY": "Resolve's windows kept changing while the Console was looked up, so nothing was "
@@ -711,9 +750,10 @@ def _send(rid: str, text: str, timeout: float, want_part: int = 1, ignore: str =
             look = _read(rid)
             # Not readable that way either: the code is still running, or Resolve is not
             # in front (the user went to another app).
-            if look is None and _frontmost() != RESOLVE_BUNDLE_ID:
+            if look is None and not is_resolve(_frontmost()):
                 _front.forward()
-                _activate(RESOLVE_BUNDLE_ID)
+                running = _running_resolve()
+                _activate(running[0] if running else RESOLVE_BUNDLE_ID)
         if look is None:
             held = 0
         else:

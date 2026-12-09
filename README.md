@@ -32,7 +32,7 @@ pip install -e ".[transcribe,ui]"  # Apple Silicon
 Requirements that should already be on the machine:
 - Python 3.11+
 - `ffmpeg` + `ffprobe` (`brew install ffmpeg` · `winget install ffmpeg` · `apt install ffmpeg`)
-- DaVinci Resolve (Free or Studio) — the download from blackmagicdesign.com. The Mac App Store build is sandboxed and cannot talk to the bridge.
+- DaVinci Resolve (Free or Studio). The download from blackmagicdesign.com is what most of this was measured on. The Mac App Store build (20.3.2 Free measured) runs the bridge too, but sandboxed: its Workspace > Scripts lists only scripts inside its own container, so start the bridge from Workspace > Console with the `dofile(...)` line `setup_bridge` gives (`console_command`).
 - macOS 12+ for the UI-automation tools; everything else also runs on Windows and Linux.
 
 ## Connecting Claude
@@ -149,8 +149,8 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 <!-- verified-matrix:start -->
 | Tool | Reaches Resolve through | Run in real Resolve | Covered |
 |---|---|---|---|
-| `resolve_pilot_status` | bridge heartbeat, Resolve's process | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | channel switches from manual to bridge<br>21.2.0: channel is console |
-| `setup_bridge` | Resolve's Scripts folder | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | install into Workspace › Scripts, status; start with the bridge already running and from a closed Resolve (the menu click: tests only)<br>21.2.0: start with Resolve open: the Console answers, no bridge |
+| `resolve_pilot_status` | bridge heartbeat, Resolve's process | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | channel switches from manual to bridge; 20.3.2 from the Mac App Store found as such<br>21.2.0: channel is console |
+| `setup_bridge` | Resolve's Scripts folder | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | install into Workspace › Scripts, status; start with the bridge already running and from a closed Resolve (the menu click: tests only); on 20.3.2 from the Mac App Store, start hands back the Console's dofile line, and that line starts the bridge<br>21.2.0: start with Resolve open: the Console answers, no bridge |
 | `export_fcpxml` | a file you import | ✅ 20.3 Free, macOS (file import) | imported with import_timeline: clips, dissolves, the music bed on its own audio track; a 198-clip cut of 10 phone clips frame for frame, turned sources arriving turned and zoomed to fit |
 | `export_srt` | a file you import | ✅ 20.3 Free, macOS (file import) | non-ASCII captions |
 | `get_resolve_state` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | <br>21.2.0: 198 clips with their sources; markers |
@@ -169,7 +169,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 | `open_page` | Studio API · bridge · Console window · paste Lua · macOS UI | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | all seven pages<br>21.2.0: color, edit, deliver, media |
 | `run_lua` | bridge · Console window | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | results and errors; `return _G` does not hang. print capture and request globals were reworked since, not re-run yet<br>21.2.0: values, print output, Lua errors; a 370 KB answer in seven parts |
 | `send_keystroke` | macOS UI | not yet | keystrokes reach Resolve only when it is frontmost |
-| `menu_pick` | macOS UI | ✅ 20.3 Free, macOS (macOS UI) | Workspace › Scripts › ResolvePilotBridge |
+| `menu_pick` | macOS UI | ✅ 20.3 Free, macOS (macOS UI) | Workspace › Scripts › ResolvePilotBridge; Workspace › Console on 20.3.2 from the Mac App Store in Spanish (clicked as Área de trabajo › Consola de comandos) |
 | `add_subtitles` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | timelines starting at 0 and at 01:00:00:00; a plan's 176 captions, each within a frame of the file<br>21.2.0: a plan's 176 captions, then replaced |
 | `add_title` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | overlay above V1, the edit left alone<br>21.2.0: Turkish letters, seen in a frame |
 | `checkpoint` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | save, list, restore, .drp backup<br>21.2.0: save, list, restore, .drp backup |

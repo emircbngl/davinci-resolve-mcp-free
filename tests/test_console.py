@@ -236,6 +236,8 @@ def con(tmp_path, monkeypatch):
     monkeypatch.setattr(console, "_quiet", fake.quiet)
     monkeypatch.setattr(console, "_frontmost", lambda: fake.front)
     monkeypatch.setattr(console, "_activate", fake.activate)
+    # not the Resolve that may be running on this machine
+    monkeypatch.setattr(console, "_running_resolve", lambda: (RESOLVE_BUNDLE_ID, 4242))
     yield fake
     fake.lua.kill()
     fake.lua.wait()
@@ -732,14 +734,35 @@ def test_the_quiet_way_can_be_off(resolve_ui, monkeypatch, why):
 
 
 def test_resolves_process_is_asked_of_the_system(monkeypatch):
-    answers = iter(['"pid"=95956\n', "", "garbage"])
-    monkeypatch.setattr(console.subprocess, "run", lambda cmd, **kw: SimpleNamespace(stdout=next(answers)))
-    assert console._resolve_pid() == 95956 and console._resolve_pid() is None and console._resolve_pid() is None
+    app_store = "com.blackmagic-design.DaVinciResolveLite"
+    running: dict[str, str] = {}
+    monkeypatch.setattr(console.subprocess, "run",
+                        lambda cmd, **kw: SimpleNamespace(stdout=running.get(cmd[-1], "")))
+    running[RESOLVE_BUNDLE_ID] = '"pid"=95956\n'                 # Blackmagic's download
+    assert console._running_resolve() == (RESOLVE_BUNDLE_ID, 95956) and console._resolve_pid() == 95956
+    running.clear()
+    running[app_store] = '"pid"=1449\n'                          # the Mac App Store's (measured on 20.3.2)
+    assert console._running_resolve() == (app_store, 1449) and console._resolve_pid() == 1449
+    running.clear()
+    assert console._resolve_pid() is None
+    running[RESOLVE_BUNDLE_ID] = "garbage"
+    assert console._resolve_pid() is None
 
     def gone(cmd, **kw):
         raise FileNotFoundError(cmd[0])
     monkeypatch.setattr(console.subprocess, "run", gone)
     assert console._resolve_pid() is None
+
+
+def test_the_console_is_opened_in_the_language_of_resolves_menus():
+    # Seen on 20.3.2 Free in Spanish: with the Console closed, clicking Workspace > Console
+    # raised, and the request ended as "Resolve's windows kept changing".
+    script = console._TYPE
+    assert '{{"Workspace", "Console"}, {"Área de trabajo", "Consola de comandos"}}' in script
+    assert 'if exists menu item (item 2 of t)' in script
+    assert 'click menu item "Console" of menu 1 of menu bar item "Workspace"' not in script
+    assert 'if not (my openConsole()) then return "NOCONSOLE"' in script
+    assert "Consola de comandos" in console._TYPE_ERRORS["NOCONSOLE"]
 
 
 def test_text_survives_the_way_to_accessibility_and_back():

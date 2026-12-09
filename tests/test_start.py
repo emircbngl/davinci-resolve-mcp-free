@@ -26,14 +26,14 @@ class World:
         self.bridge_up_after_click: float | None = 3.0
         self.bridge_running = False
         self.clicked_at: float | None = None
-        self.version, self.studio = "20.3.0", False
+        self.version, self.studio, self.app_store = "20.3.0", False, False
         self.macos = True
         m = monkeypatch
         m.setattr(mcp_server.time, "monotonic", lambda: self.now)
         m.setattr(mcp_server.time, "sleep", self.sleep)
         m.setattr(mcp_server, "_resolve_running", lambda: self.resolve_running)
         m.setattr(mcp_server, "_launch_resolve", self.launch)
-        m.setattr(mcp_server, "_resolve_app", lambda: (self.version, self.studio))
+        m.setattr(mcp_server, "_resolve_app", lambda: (self.version, self.studio, self.app_store))
         m.setattr(mcp_server, "_platform_supports_ui", lambda: self.macos)
         m.setattr(mcp_server.bridge, "status", lambda: SimpleNamespace(running=self.bridge_running))
         m.setattr(mcp_server.bridge, "install_script", lambda idle: tmp_path / "ResolvePilotBridge.lua")
@@ -129,6 +129,17 @@ def test_resolve_started_but_not_up_in_time(world):
     out = mcp_server.setup_bridge("start", wait_seconds=10)
     assert out["resolve_started"] == world.app and "not up yet" in out["left_for_user"][0]
     assert world.clicks == [] and 10 <= world.now <= 11
+
+
+def test_resolve_from_the_app_store_is_told_to_start_the_bridge_from_its_console(world):
+    # Measured on 20.3.2 Free from the Mac App Store: the bridge is not in its Scripts menu
+    # (that lists its sandbox container), so a click would be tried until the deadline.
+    world.resolve_running, world.version, world.app_store = True, "20.3.2", True
+    out = mcp_server.setup_bridge("start", wait_seconds=90)
+    assert out["bridge_running"] is False and world.click_attempts == 0 and world.now < 1
+    (left,) = out["left_for_user"]
+    assert "Consola de comandos" in left and "dofile(" in left and "ResolvePilotBridge.lua" in left
+    assert "Mac App Store" in out["resolve_note"]
 
 
 def test_a_resolve_where_the_bridge_cannot_start_is_not_clicked(world):

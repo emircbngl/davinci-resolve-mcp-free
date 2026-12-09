@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3
+
+### Fixed
+- **Resolve from the Mac App Store is found.** It installs straight into `/Applications/DaVinci Resolve.app` (not into a folder of its own), so `resolve_pilot_status` reported no version, no note, and `setup_bridge start` could not open it. Both places are looked at now (Blackmagic's installer first), and `resolve_app_store` says which build it is (a `_MASReceipt` in the bundle).
+- **The bridge on the App Store build.** Measured on 20.3.2 Free: it runs sandboxed and its Workspace > Scripts lists only scripts inside its own container, so the bridge never appears there; its Lua still reads and writes `~/.resolve-pilot/bridge`, and `dofile` of the installed script in Workspace > Console starts the bridge. The status and `setup_bridge` say so, and `setup_bridge start` no longer clicks a menu item that is not there for 90 seconds: it hands back the `dofile` line at once.
+- **Clicks reach the App Store build.** Its bundle id is `com.blackmagic-design.DaVinciResolveLite`; every menu click and the console channel checked for `com.blackmagic-design.DaVinciResolve` in front and stopped at "did not become frontmost".
+- **Resolve in Spanish.** Workspace > Scripts > ResolvePilotBridge and Workspace > Console are Área de trabajo > Secuencias de comandos > Consola de comandos there. `menu_pick` and the console channel use the titles Resolve's menu bar shows (measured: Spanish on 20.3.2). With the Console closed, the console channel used to end with "the windows kept changing"; a Console it cannot open is now said as such, with the menu to use.
+
 ## 0.3.2
 
 ### Changed
