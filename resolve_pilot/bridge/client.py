@@ -364,9 +364,10 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
     """Run ``code`` inside Resolve and return what it printed and returned.
 
     A request that arrives while the bridge is working on another one (from this
-    session, a parallel tool call, or another MCP client) waits up to ``timeout``
-    for its turn, and once sent gets the full ``timeout`` to run, so it never starts
-    with only a sliver of time left. Raises BridgeNotRunning when no bridge is
+    session, a parallel tool call, or another MCP client) waits up to half of
+    ``timeout`` for its turn and runs in what is left, so the whole call stays within
+    ``timeout`` (MCP clients cancel tools at a fixed deadline, often 60 s) and never
+    starts with only a sliver of time. Raises BridgeNotRunning when no bridge is
     listening, BridgeBusy when the turn did not come in time, and BridgeError when
     the bridge picked the request up but did not answer in time.
     """
@@ -374,7 +375,7 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
     if not st.running:
         raise BridgeNotRunning(st.detail)
     start = time.monotonic()
-    wait_deadline = start + timeout
+    wait_deadline = start + timeout / 2
 
     def wait_left() -> float:
         return max(0.0, wait_deadline - time.monotonic())
@@ -387,7 +388,7 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
         try:
             with file_lock(d / "host.lock", wait_left()):
                 _wait_for_turn(wait_left)
-                return _exchange(d, code, start, timeout)
+                return _exchange(d, code, start, max(0.0, start + timeout - time.monotonic()))
         except LockTimeout:
             raise BridgeBusy(
                 "Another resolve-pilot session is using the bridge right now; retry shortly."

@@ -33,12 +33,15 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("RESOLVE_PILOT_LUT_DIR", str(tmp_path / "resolve-luts"))
     # Never type into a Resolve that happens to be open on the machine running the tests.
     monkeypatch.setenv("RESOLVE_PILOT_CONSOLE", "off")
+    # The suite lists every tool unless a test opts into the core set.
+    monkeypatch.delenv("RESOLVE_PILOT_TOOLSET", raising=False)
     from resolve_pilot.bridge import console
     monkeypatch.setattr(console, "_status_cache", None)
     # Nor reach into it through Accessibility: tests that switch the Console on would
     # otherwise put their Lua into the real one.
     monkeypatch.setattr(console.ax, "available", lambda: False)
     monkeypatch.setattr(console, "_quiet", console._Quiet())
+    monkeypatch.setattr(console, "_window", console._Window())
     return home
 
 

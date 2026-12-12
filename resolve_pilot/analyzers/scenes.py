@@ -31,7 +31,7 @@ _TIME_RE = re.compile(r"lavfi\.scd\.time[=:\s]+([0-9.]+)")
 _SCORE_RE = re.compile(r"lavfi\.scd\.score[=:\s]+([0-9.]+)")
 
 
-def detect_scenes(path: str | Path, threshold: float = 10.0) -> list[SceneCut]:
+def detect_scenes(path: str | Path, threshold: float = 10.0, timeout: float = 1800.0) -> list[SceneCut]:
     """Run ffmpeg scdet filter and return list of scene cut timestamps.
 
     threshold: 0-100, lower is more sensitive. 10 is a reasonable default for cuts;
@@ -49,7 +49,7 @@ def detect_scenes(path: str | Path, threshold: float = 10.0) -> list[SceneCut]:
         "-vf", f"scdet=threshold={threshold}",
         "-f", "null", "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         # Without this an unreadable file looked like "no scene cuts".
         tail = "\n".join(proc.stderr.strip().splitlines()[-5:])

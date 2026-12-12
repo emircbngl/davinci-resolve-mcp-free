@@ -81,10 +81,17 @@ def test_menu_pick_raises_on_studio_upsell(monkeypatch):
         applescript.menu_pick(["Timeline", "Detect Scene Cuts"])
 
 
+def test_speed_warp_helper_is_not_part_of_the_ui_tools():
+    from resolve_pilot import mcp_server
+    from resolve_pilot.ui_automation import ai_features
+    assert not hasattr(ai_features, "open_speed_warp")
+    assert "speed_warp" not in ai_features.LABELS
+    assert "speed_warp" not in mcp_server.open_ai_feature.__annotations__["feature"].__args__
+
+
 def test_trigger_returns_not_ok_on_studio_upsell(monkeypatch):
     from resolve_pilot.ui_automation import ai_features
     monkeypatch.setattr(applescript, "focus_resolve", lambda: True)
-    monkeypatch.setattr(ai_features, "focus_resolve", lambda: True)
     monkeypatch.setattr(applescript, "osascript", lambda *_a, **_k: "STUDIO_ONLY")
     out = ai_features.trigger_scene_cut_detection()
     assert out["ok"] is False
@@ -140,6 +147,79 @@ def test_frontmost_bundle_id_parses_lsappinfo(monkeypatch):
     monkeypatch.setattr(applescript.subprocess, "run", run)
     assert applescript.frontmost_bundle_id() == applescript.RESOLVE_BUNDLE_ID
     assert argv[1] == ["lsappinfo", "info", "-only", "bundleid", "ASN:0x0-0x12345:"]
+
+
+def test_frontmost_bundle_id_parses_macos26_bundleid_format(monkeypatch):
+    class Result:
+        def __init__(self, stdout):
+            self.stdout, self.returncode = stdout, 0
+
+    responses = [Result("ASN:0x0-0x192192:\n"),
+                 Result('[ NULL ]  ASN:0x0-0x192192: (in front)\n    bundleID="com.blackmagic-design.DaVinciResolve"\n')]
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: responses.pop(0))
+    assert applescript.frontmost_bundle_id() == applescript.RESOLVE_BUNDLE_ID
+
+
+def test_is_resolve_running_falls_back_to_lsappinfo_on_appleevents_denial(monkeypatch):
+    class Result:
+        def __init__(self, stdout, returncode=0):
+            self.stdout, self.stderr, self.returncode = stdout, "", returncode
+
+    def denied(*_a, **_k):
+        raise applescript.UIAutomationError("Not authorised to send Apple events to System Events. (-1743)")
+
+    monkeypatch.setattr(applescript, "osascript", denied)
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: Result("    pid = 45340 !cgsConnection\n"))
+    assert applescript.is_resolve_running() is True
+    monkeypatch.setattr(applescript.subprocess, "run", lambda *_a, **_k: Result(""))
+    assert applescript.is_resolve_running() is False
+
+
+def test_is_resolve_running_uses_lsappinfo_without_osascript_and_falls_back_to_pgrep(monkeypatch):
+    class Result:
+        def __init__(self, stdout="", returncode=0, stderr=""):
+            self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
+
+    monkeypatch.setattr(
+        applescript, "osascript",
+        lambda *_a, **_k: pytest.fail("is_resolve_running must not shell out to osascript"),
+    )
+    calls = []
+
+    def run_lsappinfo(argv, **_kw):
+        calls.append(argv[0])
+        return Result('"pid"=15267\n', 0)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_lsappinfo)
+    assert applescript.is_resolve_running() is True
+    assert applescript.resolve_pid() == 15267
+    assert calls == ["lsappinfo", "lsappinfo"]
+
+    # When lsappinfo is unavailable, pgrep -x Resolve is used as fallback.
+    def run_pgrep_fallback(argv, **_kw):
+        if argv[0] == "lsappinfo":
+            raise FileNotFoundError("lsappinfo")
+        assert argv == ["pgrep", "-x", "Resolve"]
+        return Result("15267\n", 0)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_pgrep_fallback)
+    assert applescript.is_resolve_running() is True
+
+    def run_pgrep_not_running(argv, **_kw):
+        if argv[0] == "lsappinfo":
+            raise FileNotFoundError("lsappinfo")
+        return Result("", 1)
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_pgrep_not_running)
+    assert applescript.is_resolve_running() is False
+
+    # When both lsappinfo and pgrep fail, raise UIAutomationError instead of reporting False.
+    def run_both_broken(argv, **_kw):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(applescript.subprocess, "run", run_both_broken)
+    with pytest.raises(applescript.UIAutomationError, match="Could not check"):
+        applescript.is_resolve_running()
 
 
 def test_frontmost_bundle_id_survives_missing_lsappinfo(monkeypatch):

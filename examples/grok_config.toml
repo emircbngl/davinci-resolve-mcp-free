@@ -1,0 +1,13 @@
+# Add to ~/.grok/config.toml (user) or ./.grok/config.toml (project),
+# or register with: grok mcp add resolve-pilot -- /ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+# On Windows, point command at 'C:\ABSOLUTE\PATH\TO\davinci-resolve-mcp-free\.venv\Scripts\resolve-pilot.exe'.
+
+[mcp_servers.resolve-pilot]
+command = "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+args = []
+enabled = true
+
+[mcp_servers.resolve-pilot.env]
+# RESOLVE_PILOT_HOME = "/ABSOLUTE/PATH/TO/custom-state-dir"
+# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 52).
+# RESOLVE_PILOT_TOOLSET = "core"

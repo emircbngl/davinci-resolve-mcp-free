@@ -357,9 +357,15 @@ if #existing > 0 then
   local before = #existing
   local page = resolve:GetCurrentPage()
   if page ~= "edit" then resolve:OpenPage("edit") end
-  timeline:DeleteClips(existing, false)
+  local deleted_ok = timeline:DeleteClips(existing, false)
   if page and page ~= "edit" then resolve:OpenPage(page) end
-  removed = before - #(timeline:GetItemListInTrack("subtitle", 1) or {{}})
+  local left = timeline:GetItemListInTrack("subtitle", 1) or {{}}
+  removed = before - #left
+  if #left > 0 then
+    return {{ok = false, error = "Subtitle track 1 could not be cleared (DeleteClips returned " ..
+      tostring(deleted_ok) .. "); " .. #left .. " captions are still there. Nothing was added.",
+      removed = removed, timeline = timeline:GetName()}}
+  end
 end
 -- Subtitles are appended at the PLAYHEAD (measured on 20.3), so park it on the first
 -- frame and put it back afterwards. Only mediaPoolItem: adding startFrame/endFrame/
@@ -703,7 +709,9 @@ else
   for i = 1, #items do targets[#targets + 1] = i - 1 end
 end
 local page, playhead = resolve:GetCurrentPage(), timeline:GetCurrentTimecode()
-local on_page = page == "cut" or page == "edit" or page == "color" or page == "fairlight" or page == "deliver"
+local playhead_pages = {to_lua(list(_PLAYHEAD_PAGES))}
+local on_page = false
+for _, p in ipairs(playhead_pages) do if p == page then on_page = true end end
 if not on_page then resolve:OpenPage("edit") end
 local function still(it, tag, i)
   if not still_dir then return nil end
@@ -1735,19 +1743,26 @@ def snippet_render_all_timelines(preset: str = "H.264 Master", out_dir: str = "~
     """Queue every timeline in the project for render with the given preset, then start."""
     out_dir = os.path.expanduser(out_dir)
     return f"""-- resolve-pilot: render_all_timelines
-{_PROJECT_PREAMBLE}local n_tl = project:GetTimelineCount()
-local queued = 0
+{_PROJECT_PREAMBLE}local preset = {to_lua(preset)}
+local n_tl = project:GetTimelineCount()
+local queued, failed = 0, {{}}
 for i = 1, n_tl do
   local tl = project:GetTimelineByIndex(i)
   project:SetCurrentTimeline(tl)
-  project:LoadRenderPreset({to_lua(preset)})
-  project:SetRenderSettings({{TargetDir = {to_lua(out_dir)}, CustomName = tl:GetName()}})
-  local jid = project:AddRenderJob()
-  if jid then queued = queued + 1 end
+  local name = tl:GetName()
+  if not project:LoadRenderPreset(preset) then
+    failed[#failed + 1] = {{timeline = name, error = "Unknown render preset: " .. tostring(preset)}}
+  elseif not project:SetRenderSettings({{TargetDir = {to_lua(out_dir)}, CustomName = name}}) then
+    failed[#failed + 1] = {{timeline = name, error = "Resolve refused these render settings."}}
+  else
+    local jid = project:AddRenderJob()
+    if jid then queued = queued + 1
+    else failed[#failed + 1] = {{timeline = name, error = "AddRenderJob failed."}} end
+  end
 end
 print(string.format("[resolve-pilot] Queued %d render jobs.", queued))
-project:StartRendering()
-return {{ok = true, queued = queued}}
+if queued > 0 then project:StartRendering() end
+return {{ok = queued > 0 and #failed == 0, queued = queued, failed = failed}}
 """
 
 
@@ -1757,7 +1772,10 @@ def snippet_dump_project_info() -> str:
     return """-- resolve-pilot: dump_project_info
 local pm = resolve:GetProjectManager()
 local p = pm:GetCurrentProject()
-if not p then print("[resolve-pilot] No project open."); return end
+if not p then
+  print("[resolve-pilot] No project open.")
+  return {ok = false, error = "No project open."}
+end
 print("Project: " .. p:GetName())
 print("Timeline count: " .. p:GetTimelineCount())
 print("FPS: " .. tostring(p:GetSetting("timelineFrameRate")))
@@ -2111,9 +2129,21 @@ if new_name then
   end
   created = true
   if new_fps then
-    -- A timeline's own frame rate can only be set while it is empty.
+    -- Own frame rate only while empty. 21.2.0 Free keeps whole-number strings
+    -- ("24", "25", "30") after useCustomSettings "1" and refuses 23.976 / 29.97.
     try(timeline, "SetSetting", "useCustomSettings", "1")
-    fps_applied = try(timeline, "SetSetting", "timelineFrameRate", tostring(new_fps)) and true or false
+    local set_ok = try(timeline, "SetSetting", "timelineFrameRate", tostring(new_fps))
+    set_ok = set_ok and true or false
+    local got = tonumber(timeline:GetSetting("timelineFrameRate"))
+    local kept = got or tonumber(project:GetSetting("timelineFrameRate")) or 24
+    if not set_ok or (got and math.abs(got - new_fps) > 0.01) then
+      return {{ok = false, appended = 0, failed = 0, clips = {{}},
+        error = string.format("Resolve kept timeline '%s' at %s fps; it refused the requested %s. Nothing was appended.",
+          timeline:GetName(), tostring(kept), tostring(new_fps)),
+        timeline = {{name = timeline:GetName(), created = true, fps = kept,
+          fps_applied = false, requested_fps = new_fps}}}}
+    end
+    fps_applied = true
   end
 elseif want_name then
   timeline = find_timeline(want_name)

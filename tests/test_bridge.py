@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,30 @@ def test_status_without_bridge_explains_how_to_start():
 def test_exec_without_bridge_raises_not_running():
     with pytest.raises(bridge.BridgeNotRunning):
         bridge.exec_lua("return 1")
+
+
+def _shell_quote(tmp_path: Path, sep: str, raw: str) -> str:
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    match = re.search(r"local function shell_quote\(s\)\n.*?\nend", text, re.S)
+    assert match, "bridge.lua has no shell_quote"
+    # luajit -e treats the next argument as a script path, so the chunk is a file.
+    script = tmp_path / "shell_quote.lua"
+    script.write_text(match.group(0) + "\nSEP = arg[1]\nio.write(shell_quote(arg[2]))", encoding="utf-8")
+    done = subprocess.run([LUAJIT, str(script), sep, raw], capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+def test_bridge_quotes_its_folder_and_does_not_name_a_client(tmp_path):
+    text = Path("resolve_pilot/bridge/bridge.lua").read_text(encoding="utf-8")
+    assert "talk to Claude" not in text
+    assert "your MCP agent" in text
+    doc = Path("resolve_pilot/mcp_server.py").read_text(encoding="utf-8").split('"""', 2)[1]
+    assert "Claude" not in doc
+    assert _shell_quote(tmp_path, "/", "/tmp/bridge") == "'/tmp/bridge'"
+    assert _shell_quote(tmp_path, "/", "/tmp/o'brien") == "'/tmp/o'\\''brien'"
+    assert _shell_quote(tmp_path, "/", "/tmp/$(touch pwned)") == "'/tmp/$(touch pwned)'"
+    assert _shell_quote(tmp_path, "\\", 'C:\\a%b"c') == '"C:\\a%%b""c"'
+    assert "shell_quote(DIR)" in text
 
 
 def test_render_script_bakes_in_folder_and_escapes_it(tmp_path):
@@ -460,6 +485,49 @@ def test_add_subtitles_lands_captions_at_srt_times(live_bridge, tmp_path):
 
 
 @needs_luajit
+def test_replace_does_not_append_when_captions_stay(live_bridge, tmp_path):
+    from resolve_pilot import mcp_server
+    srt = tmp_path / "a.srt"
+    srt.write_text(_SRT, encoding="utf-8")
+    assert mcp_server.add_subtitles(srt_path=str(srt))["cue_count"] == 2
+    bridge.exec_lua("mock.project:GetCurrentTimeline().DeleteClips = function() return false end")
+    out = mcp_server.add_subtitles(srt_path=str(srt), replace=True)
+    left = bridge.exec_lua("return #(rp.timeline():GetItemListInTrack('subtitle', 1) or {})").result
+    assert out["ok"] is False and "could not be cleared" in out["error"]
+    assert left == 2
+
+
+@needs_luajit
+def test_render_all_timelines_does_not_queue_a_refused_setup(live_bridge):
+    bad_preset = bridge.exec_lua(lua.snippet_render_all_timelines(preset="Nope")).result
+    assert bad_preset["ok"] is False and bad_preset["queued"] == 0
+    assert "preset" in bad_preset["failed"][0]["error"].lower()
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = function() return false end")
+    bad_settings = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert bad_settings["ok"] is False and bad_settings["queued"] == 0
+    assert bridge.exec_lua("return #mock.project.render_jobs").result == 0
+    assert bridge.exec_lua("return mock.project.rendering == true").result is False
+
+    bridge.exec_lua("mock.project.SetRenderSettings = nil")
+    good = bridge.exec_lua(lua.snippet_render_all_timelines()).result
+    assert good["ok"] is True and good["queued"] == 1 and good["failed"] == []
+    assert bridge.exec_lua("return mock.project.rendering == true").result is True
+
+
+@needs_luajit
+def test_dump_project_info_reports_no_open_project(live_bridge):
+    bridge.exec_lua(
+        "resolve.GetProjectManager = function() return { GetCurrentProject = function() return nil end } end"
+    )
+    result = bridge.exec_lua(lua.snippet_dump_project_info())
+    assert result.ok is True
+    assert result.result["ok"] is False and "project" in result.result["error"].lower()
+
+
+@needs_luajit
 def test_mock_crashes_like_resolve_on_ranged_subtitle_append(live_bridge, tmp_path):
     # Guards the guard: the mock reproduces the crash, so a snippet that passes a range
     # for a subtitle item fails the tests instead of crashing a user's Resolve.
@@ -603,6 +671,61 @@ def test_grade_clips_sets_cdl_copies_grades_and_reports_no_visible_change(live_b
 
 
 @needs_luajit
+def test_grade_clips_verify_and_studio_stills_switch_off_deliver_page(live_bridge, tmp_path, monkeypatch):
+    from tests.conftest import FFMPEG
+    if not FFMPEG:
+        pytest.skip("ffmpeg not installed")
+    from pathlib import Path
+    from resolve_pilot import mcp_server
+    from resolve_pilot.studio_api import actions
+
+    png = tmp_path / "s.png"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "color=gray:s=16x16",
+                    "-frames:v", "1", "-y", str(png)], check=True)
+    bridge.exec_lua(f"mock.png_path = {lua.lua_string(str(png))}; resolve.page = 'deliver'; mock.project.still_pages = {{}}")
+    out = mcp_server.grade_clips(indices=[0], slope=[1.1, 1, 0.9], verify=True)
+    assert out["ok"] and out["clips"][0]["visible_change"] is False
+    seen = bridge.exec_lua("return {mock.project.still_pages, resolve.page}").result
+    assert seen == [["edit", "edit"], "deliver"]
+
+    class _FakeResolve:
+        page = "deliver"
+
+        def GetCurrentPage(self):
+            return self.page
+
+        def OpenPage(self, p):
+            self.page = p
+            return True
+
+    class _FakeTimeline:
+        def GetName(self): return "Main"
+        def GetSetting(self, k): return "24" if k == "timelineFrameRate" else "0"
+        def GetStartFrame(self): return 0
+        def GetEndFrame(self): return 48
+        def GetCurrentTimecode(self): return "00:00:00:00"
+        def SetCurrentTimecode(self, tc): return True
+
+    fake_resolve = _FakeResolve()
+    fake_tl = _FakeTimeline()
+
+    class _FakeProject:
+        def GetSetting(self, k): return "24"
+        def ExportCurrentFrameAsStill(self, p):
+            if fake_resolve.page == "deliver":
+                return False
+            Path(p).write_bytes(png.read_bytes())
+            return True
+
+    monkeypatch.setattr(actions, "get_resolve", lambda: fake_resolve)
+    monkeypatch.setattr(actions, "_current_project", lambda: _FakeProject())
+    monkeypatch.setattr(actions, "_current_timeline", lambda: fake_tl)
+    st = actions.export_timeline_stills([{"seconds": 0.5}], str(tmp_path))
+    assert st["stills"][0]["ok"] is True
+    assert fake_resolve.page == "deliver"
+
+
+@needs_luajit
 @pytest.mark.parametrize("live_bridge", [None, "21.1"], indirect=True)
 def test_vertical_version_and_custom_render(live_bridge):
     from resolve_pilot import mcp_server
@@ -734,6 +857,24 @@ def test_waiting_behind_another_request_reports_busy(live_bridge):
 
 
 @needs_luajit
+def test_waiting_for_a_turn_and_running_share_one_deadline(live_bridge):
+    # The wait for the turn used to be followed by a fresh, full timeout to run, so a
+    # call could take twice its timeout and outlive a 60 s client tool timeout.
+    import threading
+    t = threading.Thread(target=lambda: bridge.exec_lua('os.execute("sleep 1") return 1', timeout=20))
+    t.start()
+    time.sleep(0.2)
+    began = time.monotonic()
+    with pytest.raises(bridge.BridgeError):
+        bridge.exec_lua('os.execute("sleep 3") return 2', timeout=2.4)
+    assert time.monotonic() - began < 2.9
+    t.join()
+    deadline = time.monotonic() + 10
+    while bridge.status().busy and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+
+@needs_luajit
 def test_a_bridge_that_dies_mid_request_is_reported_gone(tmp_path):
     proc = start_bridge(tmp_path)
     with pytest.raises(bridge.BridgeError):
@@ -805,15 +946,15 @@ def test_busy_heartbeat_keeps_the_old_layout_and_ends_with_the_pid(live_bridge):
 
 
 @needs_luajit
-def test_a_request_that_waited_its_turn_still_gets_its_full_timeout(live_bridge):
+def test_a_request_that_waited_its_turn_still_gets_at_least_half_its_timeout(live_bridge):
     import threading
     first = {}
     t = threading.Thread(target=lambda: first.setdefault(
-        "r", bridge.exec_lua('os.execute("sleep 3") return 1', timeout=20)))
+        "r", bridge.exec_lua('os.execute("sleep 1.5") return 1', timeout=20)))
     t.start()
     time.sleep(0.3)
-    # Waits ~3 s for its turn, then needs 2 s: more than what is left of its 4 s.
-    r = bridge.exec_lua('os.execute("sleep 2") return 2', timeout=4)
+    # Waits ~1.2 s for its turn (at most half of its 4.5 s), then has the rest (>= 2.25 s) to run.
+    r = bridge.exec_lua('os.execute("sleep 2") return 2', timeout=4.5)
     t.join()
     assert r.result == 2 and first["r"].result == 1
 

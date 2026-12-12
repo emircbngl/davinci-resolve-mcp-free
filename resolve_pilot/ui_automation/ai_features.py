@@ -13,20 +13,13 @@ from __future__ import annotations
 import time
 from typing import Literal
 
-from resolve_pilot.ui_automation.applescript import (
-    StudioOnlyFeature,
-    focus_resolve,
-    menu_pick,
-    osascript,
-    send_keystroke,
-)
+from resolve_pilot.ui_automation.applescript import StudioOnlyFeature, menu_pick
 
 # Menu labels — verified against Resolve 21.1.1 (English UI). Override here if a
 # future release renames them. Smart Reframe and Voice Isolation have no menu
 # entry in 21.x (they live in the Inspector), so they are not listed.
 LABELS = {
     "scene_cut_detect":     ["Timeline", "Detect Scene Cuts"],
-    "speed_warp":           ["Clip", "Clip Speed", "Retime Controls"],
     "auto_subtitle":        ["Timeline", "AI Tools", "Create Subtitles from Audio…"],
 }
 
@@ -133,18 +126,4 @@ def trigger_magic_mask_person() -> dict:
             "Click Track Forward (forward-arrow icon) to track through the clip.",
             "Output of the mask connects to the next node automatically; grade as usual.",
         ],
-    }
-
-
-def open_speed_warp() -> dict:
-    """Open the Retime Controls for the selected clip and switch to Speed Warp."""
-    send_keystroke("r", "command")  # default keyboard shortcut for Retime Controls
-    return {
-        "ok": True,
-        "completed": False,
-        "next_step": "Choose Optical Flow and Speed Warp in the Retime Process menu.",
-        "message": (
-            "Retime Controls opened on selected clip. Right-click the speed indicator "
-            "above the clip → Retime Process → Optical Flow → Speed Warp 2 (Studio)."
-        ),
     }

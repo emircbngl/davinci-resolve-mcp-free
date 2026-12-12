@@ -12,19 +12,28 @@ from resolve_pilot import mcp_server
 from resolve_pilot.ui_automation import applescript, screen
 
 
+RESOLVE_PID = 4242
+
+
 def _quartz(windows, permitted=True):
     return SimpleNamespace(
         kCGWindowListOptionAll=1, kCGNullWindowID=0,
-        kCGWindowLayer="layer", kCGWindowOwnerName="owner", kCGWindowBounds="bounds",
-        kCGWindowNumber="number", kCGWindowName="name", kCGWindowIsOnscreen="onscreen",
+        kCGWindowLayer="layer", kCGWindowOwnerName="owner", kCGWindowOwnerPID="pid",
+        kCGWindowBounds="bounds", kCGWindowNumber="number", kCGWindowName="name",
+        kCGWindowIsOnscreen="onscreen",
         CGPreflightScreenCaptureAccess=lambda: permitted,
         CGWindowListCopyWindowInfo=lambda _options, _window_id: windows,
     )
 
 
-def _win(number, name, w, h, onscreen=True, owner="DaVinci Resolve", layer=0):
-    return {"layer": layer, "owner": owner, "number": number, "name": name,
+def _win(number, name, w, h, onscreen=True, owner="DaVinci Resolve", layer=0, pid=RESOLVE_PID):
+    return {"layer": layer, "owner": owner, "pid": pid, "number": number, "name": name,
             "bounds": {"X": 0, "Y": 0, "Width": w, "Height": h}, "onscreen": onscreen}
+
+
+@pytest.fixture(autouse=True)
+def _mock_resolve_pid(monkeypatch):
+    monkeypatch.setattr(applescript, "resolve_pid", lambda *, fallback_pgrep=True: RESOLVE_PID)
 
 
 def _png(width, height):
@@ -43,13 +52,27 @@ def _header(result):
 def test_window_discovery_filters_layers_owners_and_offscreen(monkeypatch):
     monkeypatch.setitem(sys.modules, "Quartz", _quartz([
         _win(7, "Main", 1920, 1080), _win(8, "Minimized", 500, 400, onscreen=False),
-        _win(9, "Overlay", 200, 100, layer=1), _win(10, "Other", 200, 100, owner="Finder"),
+        _win(9, "Overlay", 200, 100, layer=1), _win(10, "Other", 200, 100, owner="Finder", pid=101),
         _win(11, "Zero", 0, 0),
     ]))
     assert screen.screen_recording_available() is True
     onscreen, every = screen.find_resolve_windows()
     assert [w["id"] for w in onscreen] == [7]
     assert [w["id"] for w in every] == [7, 8]
+
+
+def test_unrelated_app_with_resolve_substring_in_owner_is_ignored(monkeypatch):
+    monkeypatch.setitem(sys.modules, "Quartz", _quartz([
+        _win(7, "Project", 1920, 1080, owner="DaVinci Resolve", pid=RESOLVE_PID),
+        _win(99, "DNS Resolver", 3000, 2000, owner="DNS Resolver", pid=9999),
+    ]))
+    onscreen, every = screen.find_resolve_windows()
+    assert [w["id"] for w in onscreen] == [7]
+    assert [w["id"] for w in every] == [7]
+
+    # When Resolve itself is closed, unrelated "*Resolve*" apps never match.
+    monkeypatch.setattr(applescript, "resolve_pid", lambda *, fallback_pgrep=True: None)
+    assert screen.find_resolve_windows() == ([], [])
 
 
 def test_quartz_is_optional(monkeypatch):

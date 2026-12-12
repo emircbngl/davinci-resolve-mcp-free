@@ -132,6 +132,23 @@ def test_grid_is_one_contact_sheet_with_reading_order(color_video, tmp_path):
 
 
 @needs_ffmpeg
+def test_keep_files_returns_paths_and_the_default_does_not(color_video):
+    import inspect
+    from pathlib import Path
+
+    plain, _ = _blocks(mcp_server.grab_frames(str(color_video), [1.0]))
+    assert "files" not in plain
+    kept, _ = _blocks(mcp_server.grab_frames(str(color_video), [1.0, 2.0], keep_files=True))
+    assert len(kept["files"]) == 2 and all(Path(p).is_file() for p in kept["files"])
+    sheet, _ = _blocks(mcp_server.grab_frames(str(color_video), [1.0, 2.0], layout="grid",
+                                              keep_files=True))
+    assert len(sheet["files"]) == 1 and Path(sheet["files"][0]).is_file()
+    for name in ("grab_frames", "scene_frames", "read_video", "timeline_frames", "screenshot_resolve"):
+        param = inspect.signature(getattr(mcp_server, name)).parameters["keep_files"]
+        assert param.default is False
+
+
+@needs_ffmpeg
 def test_temp_frames_are_cleaned_up(color_video, monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.tempfile, "tempdir", str(tmp_path))
     mcp_server.grab_frames(str(color_video), [1.0, 2.0], layout="grid")
