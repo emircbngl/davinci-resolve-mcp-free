@@ -1184,7 +1184,8 @@ def test_status_says_what_is_missing_for_the_console(monkeypatch):
 
 # ── keeping the Console window out of the user's way ─────────────────────────
 
-def test_a_console_the_server_opened_stays_parked_and_steals_no_focus_across_bursts(con):
+def test_a_console_the_server_opened_stays_parked_and_steals_no_focus_across_bursts(con, monkeypatch):
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     con.background = True
     con.open = False
     assert console.exec_lua("return 1").result == 1
@@ -1211,7 +1212,8 @@ def test_a_console_the_server_opened_stays_parked_and_steals_no_focus_across_bur
     assert not con.open and con.closed == 1 and con.size == console._DEFAULT_SIZE
 
 
-def test_a_console_the_server_opened_without_ax_is_closed_after_the_burst(con):
+def test_a_console_the_server_opened_without_ax_is_closed_after_the_burst(con, monkeypatch):
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     con.background = False
     con.open = False
     assert console.exec_lua("return 1").result == 1
@@ -1227,7 +1229,8 @@ def test_a_console_the_server_opened_without_ax_is_closed_after_the_burst(con):
     assert not con.open and con.closed == 2 and con.front == OTHER_APP
 
 
-def test_a_console_the_user_had_open_is_restored_and_not_closed(con):
+def test_a_console_the_user_had_open_is_restored_and_not_closed(con, monkeypatch):
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     con.background = True
     con.open = True
     con.position = (320.0, 180.0)
@@ -1251,6 +1254,10 @@ def test_a_console_the_user_had_open_is_restored_and_not_closed(con):
 
 
 def test_keep_leaves_the_console_window_untouched(con, monkeypatch):
+    # keep is the default: a server killed while the Console was parked left it unusable
+    # (66x25 at the screen's edge, measured on 21.2.0 Free); hide is asked for by name.
+    assert console._hide_window() is False
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     assert console._hide_window() is True
     monkeypatch.setenv(console.WINDOW_ENV, "keep")
     assert console._hide_window() is False
@@ -1268,7 +1275,8 @@ def test_keep_leaves_the_console_window_untouched(con, monkeypatch):
     assert con.open and not con.minimized and con.closed == 0
 
 
-def test_a_request_during_hiding_still_succeeds(con, isolated_home):
+def test_a_request_during_hiding_still_succeeds(con, isolated_home, monkeypatch):
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     import threading
     from resolve_pilot._filelock import file_lock
 
@@ -1371,6 +1379,7 @@ def test_quiet_parks_closes_and_restores_the_console_via_accessibility(resolve_u
 
 def test_system_events_fallback_records_and_settles_the_window(monkeypatch):
     _a_mac_with_resolve(monkeypatch)
+    monkeypatch.setenv(console.WINDOW_ENV, "hide")
     scripts: list[str] = []
     replies = iter(["READY 4242\nOPEN 320,180 700,480", "OK", "OK", "NOTFRONT"])
     monkeypatch.setattr(console.applescript, "osascript",

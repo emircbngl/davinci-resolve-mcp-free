@@ -64,7 +64,9 @@ WINDOW_KEEP = "keep"
 WINDOW_IDLE_SECONDS = 6.0
 _PARKED_SIZE = (66.0, 25.0)
 _PARKED_POS = (100000.0, 100000.0)
-_DEFAULT_POS = (1400.0, 449.0)
+# Where a parked Console goes back to when its own place is not known: inside a 1024x768
+# screen (1400,449 did not fit a 1710-point-wide MacBook display, measured).
+_DEFAULT_POS = (200.0, 200.0)
 _DEFAULT_SIZE = (640.0, 508.0)
 _HOLD_MAX_SECONDS = 60.0
 _STATUS_RECHECK_SECONDS = 10.0
@@ -454,8 +456,12 @@ def hold_seconds() -> float:
 
 
 def _hide_window() -> bool:
-    """Whether a Console the server opened is hidden again after idle (default: hide)."""
-    return os.environ.get(WINDOW_ENV, "").strip().lower() != WINDOW_KEEP
+    """Whether a Console the server opened is parked out of sight (RESOLVE_PILOT_CONSOLE_WINDOW=hide).
+
+    Off by default. Measured on 21.2.0 Free: with Resolve in the background the Console is not
+    seen either way, and a server killed while it was parked left it 66x25 at the screen's
+    edge, where the user could not use it and the next session's first call timed out."""
+    return os.environ.get(WINDOW_ENV, "").strip().lower() == WINDOW_HIDE
 
 
 def window_idle_seconds() -> float:
@@ -929,7 +935,8 @@ class _Window:
     System Events fallback path after idle) it closes the Console again. When the user
     already had the Console open before the server touched it, it is never parked or
     closed, and its position, size and minimized state are restored if a burst changed
-    them. RESOLVE_PILOT_CONSOLE_WINDOW=keep leaves the window untouched."""
+    them. Only with RESOLVE_PILOT_CONSOLE_WINDOW=hide; by default (keep) the window is left
+    untouched."""
 
     def __init__(self) -> None:
         self._guard = threading.Lock()
