@@ -799,3 +799,41 @@ it would with any version. Unlocked, the same day:
 
 Left as it was: the bridge's not-running hint (client.py) still names Workspace > Scripts
 first; its second way, the Console, is the one that works on the App Store build.
+
+# 0.4.0 — contributions #8 and #5, Console parking opt-in
+
+Emir (13 Dec): look at what came in, take what fits, push and release; semver.
+
+## Plan
+
+- [x] Read #5, #6, #8 for harm (another session too); nothing harmful: no new dependency,
+      no network, no CI change; subprocesses ffmpeg / pgrep / tasklist / lsappinfo only.
+- [x] #8 taken whole (fast-forward, author kept).
+- [x] #5 merged (authors kept); 10 conflicting files resolved keeping both sides.
+      Not taken: claude.md replaced by a pointer (claude.md stays; AGENTS.md, GEMINI.md added).
+- [x] #5 + #8 together: Console window title and background opening in Resolve's
+      language; App Store id in #5's new code; #5's hidden -1743 reason shown.
+- [x] Console parking opt-in (`RESOLVE_PILOT_CONSOLE_WINDOW=hide`), from the live check.
+- [x] #6 not in this release: its ffmpeg tools wait up to an hour in the call (#5 moved
+      ffmpeg work to background jobs for 60 s client timeouts); move_clips / ripple_shift
+      delete and re-append clips, not run live; reset_console clicks a fixed pixel offset.
+      Its author offered to rebase.
+- [x] Tests, ruff, README matrix; push with github-push; release v0.4.0.
+
+## Review
+
+Other session's runs (each PR alone): main 545, #8 558, #6 567, #5 602 passed.
+Merged here: 620 passed before the parking change; four new guards each went red with the
+fix taken out (4/4); the keep default test went red with the old default.
+
+Live on 21.2.0 Free (other session, candidate 7fc99fa, read-only, Finder in front):
+- parked (then default): 3 get_resolve_state ok, 0.9 / 0.2 / 0.2 s, Finder stayed in front,
+  no visible Console, nothing left after a normal exit;
+- SIGKILL right after a call while parked: the Console reopened by hand was 66x25 at
+  (1670,1088) on a 1710x1112 screen, and the next session's first call timed out; the
+  restore to 1400,449 640x508 was cut to 310 wide by macOS;
+- keep: call ok, Finder in front, the Console untouched after SIGKILL.
+So parking gave nothing visible here and could leave the Console unusable: now opt-in.
+
+Not verified: the Spanish Console's window title (taken from its menu item); #5's tools
+on other MCP clients (Codex, Gemini...) beyond its author's report.
