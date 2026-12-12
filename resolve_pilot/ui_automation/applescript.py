@@ -86,14 +86,20 @@ def osascript(script: str, timeout: float = 15.0, on_stdin: bool = False) -> str
 def resolve_pid(*, fallback_pgrep: bool = True) -> int | None:
     """PID of DaVinci Resolve on macOS without System Events TCC prompts, or None if closed."""
     try:
-        proc = subprocess.run(
-            ["lsappinfo", "info", "-only", "pid", "-app", RESOLVE_BUNDLE_ID],
-            capture_output=True, text=True, timeout=2.0, check=False,
-        )
-        if proc.returncode == 0:
+        err = ""
+        for bundle in RESOLVE_BUNDLE_IDS:   # Blackmagic's download, then the App Store's
+            proc = subprocess.run(
+                ["lsappinfo", "info", "-only", "pid", "-app", bundle],
+                capture_output=True, text=True, timeout=2.0, check=False,
+            )
+            if proc.returncode != 0:
+                err = proc.stderr.strip() or f"lsappinfo exited with {proc.returncode}"
+                break
             match = re.search(r'(?:"pid"|\bpid)\s*=\s*(\d+)', proc.stdout)
-            return int(match.group(1)) if match else None
-        err = proc.stderr.strip() or f"lsappinfo exited with {proc.returncode}"
+            if match:
+                return int(match.group(1))
+        else:
+            return None
     except (OSError, subprocess.TimeoutExpired) as e:
         err = str(e)
     if not fallback_pgrep:
@@ -220,7 +226,6 @@ def send_keystroke(key: str, modifiers: str = "") -> None:
         if code is None:
             raise UIAutomationError(f"Unknown key name: {key}")
         cmd = f"key code {code}"
-    _last_activate_error = None
     if not focus_resolve():
         extra = (f" ({_last_activate_error})"
                  if _last_activate_error and ("-1743" in _last_activate_error or "apple events" in _last_activate_error.lower())
@@ -297,7 +302,6 @@ def menu_pick(menu_path: list[str]) -> None:
     """
     if not menu_path:
         raise UIAutomationError("Empty menu path")
-    _last_activate_error = None
     if not focus_resolve():
         extra = (f" ({_last_activate_error})"
                  if _last_activate_error and ("-1743" in _last_activate_error or "apple events" in _last_activate_error.lower())

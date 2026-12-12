@@ -1423,3 +1423,30 @@ def test_non_console_two_textarea_windows_are_never_typed_into(resolve_ui, tmp_p
         assert proc.returncode == 0, proc.stderr
 
 
+
+
+# ── #5's window lookup together with #8's menus in Resolve's language ────────
+
+def test_the_console_is_known_by_its_name_in_resolves_language():
+    spanish = El("AXWindow", AXTitle="Consola de comandos", AXSubrole="AXFloatingWindow")
+    assert console._is_console_window(spanish)
+    assert console._is_console_window(El("AXWindow", AXTitle="Console"))
+    assert not console._is_console_window(El("AXWindow", AXTitle="Edit Marker"))
+    assert not console._is_console_window(El("AXWindow", AXTitle="Consola de comandos", AXSubrole="AXDialog"))
+    assert 'winTitle is in {"Console", "Consola de comandos"}' in console._FIND
+
+
+def test_a_closed_console_is_opened_through_resolves_spanish_menus(resolve_ui, monkeypatch):
+    ui = resolve_ui
+    console_win = ui.window
+    ui.app.attributes.update(AXFocusedWindow=ui.main, AXWindows=[ui.main])
+    item = El("AXMenuItem", AXTitle="Consola de comandos", AXEnabled=True)
+    item.on_perform = lambda: ui.app.attributes.update(
+        AXFocusedWindow=console_win, AXWindows=[ui.main, console_win])
+    bar_item = El("AXMenuBarItem", AXTitle="Área de trabajo", AXChildren=[El("AXMenu", AXChildren=[item])])
+    ui.app.attributes["AXMenuBar"] = El("AXMenuBar", AXChildren=[bar_item])
+    monkeypatch.setattr(console, "_frontmost", lambda: OTHER_APP)
+    monkeypatch.setattr(console, "_activate", lambda bundle, settle_seconds=1.5: None)
+    assert ui.quiet.open_window() is True
+    assert item.performed == ["AXPress"]
+    assert ui.quiet.type("return 1") is True

@@ -1,6 +1,8 @@
 """Unit tests for the AppleScript helpers — focus on pure logic, not osascript calls."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from resolve_pilot.ui_automation import applescript
@@ -319,3 +321,25 @@ def test_resolve_from_the_app_store_counts_as_resolve_in_front(monkeypatch):
     monkeypatch.setattr(applescript, "frontmost_bundle_id", lambda: "com.blackmagic-design.DaVinciResolveLite")
     assert applescript.focus_resolve(timeout=0, poll=0) is True
     assert not applescript.is_resolve("com.blackmagic-design.DaVinciRemotePanel") and not applescript.is_resolve(None)
+
+
+def test_the_app_store_build_is_found_running(monkeypatch):
+    # lsappinfo knows the App Store's Resolve only by its own id (measured on 20.3.2 Free).
+    answers = {"com.blackmagic-design.DaVinciResolveLite": "    pid = 1449 !cgsConnection\n"}
+    monkeypatch.setattr(applescript.subprocess, "run", lambda argv, **_k: SimpleNamespace(
+        stdout=answers.get(argv[-1], ""), stderr="", returncode=0))
+    assert applescript.resolve_pid() == 1449
+    answers.clear()
+    assert applescript.resolve_pid() is None
+
+
+@pytest.mark.parametrize("pick", [lambda: applescript.menu_pick(["Workspace", "Console"]),
+                                  lambda: applescript.send_keystroke("a")])
+def test_why_resolve_did_not_come_forward_is_said(monkeypatch, pick):
+    # focus_resolve keeps the activation error; a local of the same name used to hide it.
+    def refused(*_a, **_k):
+        applescript._last_activate_error = "Not authorised to send Apple events to System Events. (-1743)"
+        return False
+    monkeypatch.setattr(applescript, "focus_resolve", refused)
+    with pytest.raises(applescript.UIAutomationError, match="-1743"):
+        pick()

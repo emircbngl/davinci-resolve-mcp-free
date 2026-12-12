@@ -2,6 +2,8 @@
 
 ## 0.4.0
 
+Contributions from BertoSanz (#8: Resolve from the Mac App Store, menus in Spanish) and arewehuman (#5: any MCP agent, Resolve 21.2.0 Free fixes, the Console kept out of sight).
+
 ### Added
 - `grab_frames`, `scene_frames`, `read_video`, `timeline_frames`, and `screenshot_resolve` take `keep_files=true` to keep the images on disk and return their paths in `files`. The default still returns the images in the result and deletes the temporary files.
 - Portable tool schemas. What a client is shown has no `$ref`, `oneOf`, `anyOf`, or `const`, so Claude, Codex, Gemini, Cursor, and other MCP agents can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `run_lua` and `render_lua_snippet` take `args` as a JSON-object string.
@@ -9,6 +11,8 @@
 - Multi-agent setup. README "Connecting your agent" covers Claude Desktop, Claude Code, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, and Grok CLI, with a template for each in `examples/`. Agent-neutral contributor notes are in `AGENTS.md`, with a short `GEMINI.md` pointer; `claude.md` stays as it was. A November 2026 server read-through is in `docs/audit-2026-11.md`.
 
 ### Fixed
+- The Console window lookup and its opening from the background know the Console by its name in Resolve's language (Consola de comandos in Spanish) and the App Store build's process (`DaVinciResolveLite`), so #5's background Console and #8's builds work together.
+- `menu_pick` and `send_keystroke` say why Resolve did not come forward (for example -1743, no permission to control System Events). The reason was kept but never shown.
 - **Resolve from the Mac App Store is found.** It installs straight into `/Applications/DaVinci Resolve.app` (not into a folder of its own), so `resolve_pilot_status` reported no version, no note, and `setup_bridge start` could not open it. Both places are looked at now (Blackmagic's installer first), and `resolve_app_store` says which build it is (a `_MASReceipt` in the bundle).
 - **The bridge on the App Store build.** Measured on 20.3.2 Free: it runs sandboxed and its Workspace > Scripts lists only scripts inside its own container, so the bridge never appears there; its Lua still reads and writes `~/.resolve-pilot/bridge`, and `dofile` of the installed script in Workspace > Console starts the bridge. The status and `setup_bridge` say so, and `setup_bridge start` no longer clicks a menu item that is not there for 90 seconds: it hands back the `dofile` line at once.
 - **Clicks reach the App Store build.** Its bundle id is `com.blackmagic-design.DaVinciResolveLite`; every menu click and the console channel checked for `com.blackmagic-design.DaVinciResolve` in front and stopped at "did not become frontmost".

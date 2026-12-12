@@ -92,6 +92,11 @@ class ConsoleStatus:
 
 # ── AppleScript ──────────────────────────────────────────────────────────────
 
+# The Console as Resolve names it: its menu item's title in each language of MENU_TITLES.
+# Only the English window title was read from a real Resolve; the others follow the menu.
+_CONSOLE_TITLES = tuple(dict.fromkeys(
+    path[-1] for path in applescript.menu_paths(["Workspace", "Console"])))
+
 _FIND = '''
 on consoleWindow()
 	tell application "System Events" to tell process "Resolve"
@@ -108,7 +113,7 @@ on consoleWindow()
 					set rawSubrole to subrole of w
 					if rawSubrole is not missing value then set winSubrole to rawSubrole as text
 				end try
-				if (winTitle is "Console" and winSubrole is not in {"AXDialog", "AXSystemDialog"}) or (winTitle is "" and winSubrole is in {"", "AXFloatingWindow"}) then return i
+				if (winTitle is in __CONSOLE_TITLES__ and winSubrole is not in {"AXDialog", "AXSystemDialog"}) or (winTitle is "" and winSubrole is in {"", "AXFloatingWindow"}) then return i
 			end if
 		end repeat
 	end tell
@@ -124,7 +129,8 @@ on consoleAreas(w)
 		return {a, b}
 	end tell
 end consoleAreas
-'''
+'''.replace("__CONSOLE_TITLES__",
+             "{" + ", ".join(applescript._as_quoted(t) for t in _CONSOLE_TITLES) + "}")
 
 
 def _menu_list(paths: list[list[str]]) -> str:
@@ -594,13 +600,13 @@ def _is_console_window(window: ax.Element) -> bool:
 
     On Resolve 21.2.0 Free (macOS), the Console is an untitled AXFloatingWindow (AXTitle == "")
     while dialogs and floating tools carry their own title ("Edit Marker", "Dialog", "Message",
-    ...); also accept an explicit "Console" title on non-dialog windows.
+    ...); also accept the Console's own name (``_CONSOLE_TITLES``) on non-dialog windows.
     """
     if window.get("AXModal") is True:
         return False
     title = (window.get("AXTitle") or "").strip()
     subrole = window.get("AXSubrole") or ""
-    if title == "Console":
+    if title in _CONSOLE_TITLES:
         return subrole not in ("AXDialog", "AXSystemDialog")
     if title != "":
         return False
@@ -654,13 +660,17 @@ class _Quiet:
             prev_front = _frontmost()
             app = ax.application(pid)
             bar = app.get("AXMenuBar")
+            titles = {tuple(path) for path in applescript.menu_paths(["Workspace", "Console"])}
             for bar_item in (bar.get("AXChildren") or []) if isinstance(bar, ax.Element) else []:
-                if not isinstance(bar_item, ax.Element) or bar_item.get("AXTitle") != "Workspace":
+                if not isinstance(bar_item, ax.Element):
+                    continue
+                bar_title = bar_item.get("AXTitle")
+                if not any(bar_title == t[0] for t in titles):
                     continue
                 menus = bar_item.get("AXChildren") or []
                 menu = menus[0] if menus and isinstance(menus[0], ax.Element) else None
                 for item in (menu.get("AXChildren") or []) if menu else []:
-                    if isinstance(item, ax.Element) and item.get("AXTitle") == "Console":
+                    if isinstance(item, ax.Element) and (bar_title, item.get("AXTitle")) in titles:
                         if item.get("AXEnabled") is False:
                             return False
                         item.perform("AXPress")
@@ -683,8 +693,8 @@ class _Quiet:
                                         w.set("AXSize", self._opened_size)
                                     except ax.AXError:
                                         pass
-                                if (prev_front and prev_front != RESOLVE_BUNDLE_ID
-                                        and _frontmost() == RESOLVE_BUNDLE_ID):
+                                if (prev_front and not is_resolve(prev_front)
+                                        and is_resolve(_frontmost())):
                                     _activate(prev_front)
                                 return True
                         return False
@@ -1231,7 +1241,8 @@ def _press(text: str, own_key: bool = False) -> bool:
             raise ConsoleUnavailable("This server may not use other apps' windows. "
                                      + permission_hint("Accessibility")) from None
         if _no_automation(str(e)) and _quiet.enabled():
-            _activate(RESOLVE_BUNDLE_ID)
+            running = _running_resolve()
+            _activate(running[0] if running else RESOLVE_BUNDLE_ID)
             park = _hide_window() and _window.server_opened()
             if _quiet.open_window(park=park) and _quiet.type(text) is True:
                 return False
