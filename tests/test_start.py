@@ -2,7 +2,8 @@
 and plain words for whatever this machine does not let the server do."""
 from __future__ import annotations
 
-import threading
+import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -12,15 +13,22 @@ from resolve_pilot import mcp_server
 from resolve_pilot.ui_automation import applescript
 
 
-_REAL_SLEEP, _REAL_MONOTONIC = time.sleep, time.monotonic
+class _ServerClock:
+    """`time` as mcp_server sees it: the world's clock for monotonic and sleep, the real
+    module for the rest. Only mcp_server's: patching the shared `time` module also moved
+    the clock whenever Python itself waited, e.g. subprocess.run(timeout=...) polling a
+    child with time.sleep on Linux (CI read 18-54 s where nothing was slept)."""
+
+    def __init__(self, world: "World"):
+        self.monotonic = lambda: world.now
+        self.sleep = world.sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 class World:
-    """A machine as the server sees it. Time only passes when the server sleeps.
-
-    Only the test's own thread: `time` is one module for everyone, and a thread an earlier
-    test left running (an ffmpeg job waiting on its process, which on Linux polls with
-    time.sleep) would otherwise move this clock and see it stand still."""
+    """A machine as the server sees it. Time only passes when the server sleeps."""
 
     _real_resolve_running = staticmethod(mcp_server._resolve_running)
 
@@ -40,10 +48,7 @@ class World:
         self.version, self.studio, self.app_store = "20.3.0", False, False
         self.macos = True
         m = monkeypatch
-        self._thread = threading.current_thread()
-        m.setattr(mcp_server.time, "monotonic",
-                  lambda: self.now if threading.current_thread() is self._thread else _REAL_MONOTONIC())
-        m.setattr(mcp_server.time, "sleep", self.sleep)
+        m.setattr(mcp_server, "time", _ServerClock(self))
         m.setattr(mcp_server, "_resolve_running", lambda: self.resolve_running)
         m.setattr(mcp_server, "_launch_resolve", self.launch)
         m.setattr(mcp_server, "_resolve_app", lambda: (self.version, self.studio, self.app_store))
@@ -55,8 +60,6 @@ class World:
         m.setattr(ui, "menu_pick", self.click)
 
     def sleep(self, seconds):
-        if threading.current_thread() is not self._thread:
-            return _REAL_SLEEP(seconds)
         self.now += seconds
         if self.resolve_up_at is not None and self.now >= self.resolve_up_at:
             self.resolve_running = True
@@ -274,19 +277,10 @@ def test_launching_uses_the_installed_program(monkeypatch, tmp_path):
     assert mcp_server._launch_resolve() is None and len(ran) == 1
 
 
-def test_another_threads_sleeping_is_not_the_servers_time(world):
-    # CI on Linux: a leftover ffmpeg job thread polling its process with time.sleep moved
-    # this clock 18-24 s during a setup_bridge that should not have slept at all.
-    started = time.monotonic()            # the fake clock, in the test's thread
-    seen: list[float] = []
-
-    def leftover():
-        for _ in range(20):
-            time.sleep(0.001)
-        seen.append(time.monotonic())
-
-    t = threading.Thread(target=leftover)
-    t.start()
-    t.join()
-    assert world.now == started == 0.0
-    assert seen and seen[0] > 1.0         # the other thread had the real clock
+def test_python_waiting_on_a_process_is_not_the_servers_time(world):
+    # CI on Linux: subprocess.run(timeout=...) polls the child with time.sleep and reads
+    # time.monotonic; with the shared module patched, each ps of the permission hint moved
+    # this clock and the fail-fast tests read 18-54 s.
+    subprocess.run([sys.executable, "-c", "import time; time.sleep(0.05)"], timeout=5, check=True)
+    assert world.now == 0.0 and mcp_server.time.monotonic() == 0.0
+    assert time.monotonic() > 1.0 and time.sleep is not world.sleep
