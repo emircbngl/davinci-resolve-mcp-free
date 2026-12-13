@@ -47,7 +47,7 @@ Requirements that should already be on the machine:
 
 ## Connecting your agent
 
-Point your MCP client at the absolute path to `resolve-pilot` in that environment: `~/resolve-pilot/bin/resolve-pilot` written out in full (e.g. `/Users/you/resolve-pilot/bin/resolve-pilot`), or `.venv/bin/resolve-pilot` inside your checkout. On Windows it is `Scripts\resolve-pilot.exe` in the environment, e.g. `C:\Users\you\resolve-pilot\Scripts\resolve-pilot.exe`. The templates below use the checkout path; swap in yours. Ready-to-copy templates for every client live in [`examples/`](examples/).
+Point your MCP client at the absolute path to `resolve-pilot` in that environment: `~/resolve-pilot/bin/resolve-pilot` with your home folder written out instead of `~` (clients do not expand it), or `.venv/bin/resolve-pilot` inside your checkout. On Windows it is `Scripts\resolve-pilot.exe` inside the environment. The templates below use the checkout path; swap in yours. Ready-to-copy templates for every client live in [`examples/`](examples/).
 
 **Claude Desktop** — merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`; see [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
 
