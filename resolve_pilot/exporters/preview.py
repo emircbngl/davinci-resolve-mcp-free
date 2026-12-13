@@ -42,7 +42,7 @@ def preview_size(plan: RoughCutPlan, height: int) -> tuple[int, int]:
 
 
 def _run(args: list[str], what: str, timeout: float = 1800.0) -> None:
-    done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
+    done = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
     if done.returncode != 0:
         tail = " | ".join((done.stderr or "").strip().splitlines()[-3:])
         raise RuntimeError(f"ffmpeg could not render {what}: {tail or 'no output'}")
@@ -53,7 +53,7 @@ _TURN = {90: "transpose=1,", 180: "hflip,vflip,", 270: "transpose=2,"}
 
 @lru_cache(maxsize=4)
 def _has_filter(ffmpeg: str, name: str) -> bool:
-    done = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=60, check=False)
+    done = subprocess.run([ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     return any(line.split()[1:2] == [name] for line in done.stdout.splitlines())
 
 
@@ -107,7 +107,7 @@ def _count_frames(path: Path) -> int:
         raise RuntimeError("ffprobe not found on PATH. Install with: brew install ffmpeg")
     out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-count_packets",
                           "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)],
-                         capture_output=True, text=True, timeout=600.0, check=True).stdout
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600.0, check=True).stdout
     return int(out.strip().split(",")[0])
 
 

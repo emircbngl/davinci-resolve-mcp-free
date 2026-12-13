@@ -81,7 +81,7 @@ def mix(speech: str | Path, out: Path, music: str | Path | None = None, target_l
         [*common, "-filter_complex",
          f"{pre};[pre]loudnorm=I={target_lufs:g}:TP={_TRUE_PEAK:g}:LRA={_LRA:g}:print_format=json[o]",
          "-map", "[o]", "-f", "null", "-"],
-        capture_output=True, text=True, timeout=timeout)
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if first.returncode != 0:
         raise RuntimeError("ffmpeg could not measure the mix: " + first.stderr.strip()[-400:])
     m = _loudnorm_json(first.stderr)
@@ -95,7 +95,7 @@ def mix(speech: str | Path, out: Path, music: str | Path | None = None, target_l
     else:
         streams = ["-map", "[o]", "-c:a", "pcm_s24le"]
     second = subprocess.run([*common, "-filter_complex", final, *streams, "-y", str(out)],
-                            capture_output=True, text=True, timeout=timeout)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if second.returncode != 0:
         raise RuntimeError("ffmpeg could not write the mix: " + second.stderr.strip()[-400:])
     done = _loudnorm_json(second.stderr)

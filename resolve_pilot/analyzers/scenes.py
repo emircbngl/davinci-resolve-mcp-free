@@ -49,7 +49,7 @@ def detect_scenes(path: str | Path, threshold: float = 10.0, timeout: float = 18
         "-vf", f"scdet=threshold={threshold}",
         "-f", "null", "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     if proc.returncode != 0:
         # Without this an unreadable file looked like "no scene cuts".
         tail = "\n".join(proc.stderr.strip().splitlines()[-5:])

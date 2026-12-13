@@ -50,7 +50,7 @@ _RMS = re.compile(r"lavfi\.astats\.Overall\.RMS_level=([^\s]+)")
 
 
 def _run(command: list[str], timeout: float = 120.0) -> str:
-    result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
                             timeout=timeout, check=False)
     if result.returncode != 0:
         tail = " | ".join((result.stderr or "").strip().splitlines()[-3:])

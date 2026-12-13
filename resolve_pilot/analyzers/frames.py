@@ -136,7 +136,7 @@ def extract_frames(
         cmd = _frame_cmd(source, t, candidate, width)
         cmd[0] = ffmpeg
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=FRAME_TIMEOUT_SECONDS, check=False)
             err = (proc.stderr or "").strip().splitlines()[-1:]
         except subprocess.TimeoutExpired:
@@ -170,7 +170,7 @@ def contact_sheet(frames: list[Frame], out_path: str | Path) -> tuple[int, int]:
     out = Path(out_path)
     out.unlink(missing_ok=True)
     proc = subprocess.run(_sheet_cmd(folder / "frame_%03d.jpg", out, cols, rows),
-                          capture_output=True, text=True, timeout=60.0, check=False)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60.0, check=False)
     if proc.returncode != 0 or not out.exists() or not out.stat().st_size:
         tail = " | ".join((proc.stderr or "").strip().splitlines()[-3:])
         raise RuntimeError(f"ffmpeg could not build the contact sheet: {tail or 'no output'}")

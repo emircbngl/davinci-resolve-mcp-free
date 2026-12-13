@@ -60,7 +60,7 @@ def score_frames(path: str | Path, samples_per_second: float = 2.0, timeout: flo
     with tempfile.TemporaryDirectory(prefix="resolve-pilot-thumbs-") as tmp:
         proc = subprocess.run([_ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-i", src,
                                "-an", "-sn", "-dn", "-vf", graph, "-f", "null", "-"],
-                              cwd=tmp, capture_output=True, text=True, timeout=timeout)
+                              cwd=tmp, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg could not read {Path(src).name}: {proc.stderr.strip()[-400:]}")
         folder = Path(tmp)

@@ -66,3 +66,21 @@ def test_a_10_bit_clip_is_measured_on_the_8_bit_scale(tmp_path):
                     "-c:v", "prores_ks", str(clip)], check=True)
     lumas = [f.luma for f in thumbs.score_frames(clip)]
     assert lumas and all(100 < y < 150 for y in lumas)
+
+
+@pytest.mark.skipif(not FFMPEG, reason="ffmpeg not installed")
+def test_media_with_letters_outside_the_windows_code_page_is_read(tmp_path, monkeypatch):
+    # Windows decodes a child's output as cp1252 unless told otherwise; ffprobe repeats the
+    # file name in its JSON, so a name with Ł or č raised UnicodeDecodeError there.
+    import subprocess as sp
+
+    from resolve_pilot import analyzers
+
+    monkeypatch.setattr(sp, "_text_encoding", lambda: "cp1252")
+    clip = tmp_path / "Łódź ćwiczenie ō.mp4"
+    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc=size=160x120:rate=24:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(clip)], check=True)
+    info = analyzers.probe_media(str(clip))
+    assert info.video_codec == "h264" and info.duration_seconds > 0.5
+    assert thumbs.score_frames(clip)

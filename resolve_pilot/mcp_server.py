@@ -3286,7 +3286,7 @@ def timeline_frames(
                 same.append([first_with[digest], row["index"]])
             jpg = folder / f"frame_{row['index']:03d}.jpg"
             proc = subprocess.run(frame_grab._frame_cmd(png, 0.0, jpg, width),
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
             if proc.returncode != 0 or not jpg.is_file():
                 dropped.append({"index": row["index"], "seconds": _r(row["seconds"]),
                                 "reason": "could not convert the still: " + proc.stderr.strip()[:200]})
