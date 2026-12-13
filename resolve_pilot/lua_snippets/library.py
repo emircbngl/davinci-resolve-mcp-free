@@ -327,9 +327,9 @@ def snippet_add_subtitles(srt_path: str, replace: bool = False) -> str:
 {_TIMELINE_PREAMBLE}{_TIMELINE_FPS}local path, replace = {to_lua(srt_path)}, {to_lua(bool(replace))}
 local mp = project:GetMediaPool()
 local item
-local function scan(folder)
+{_same_path_fn()}local function scan(folder)
   for _, c in ipairs(folder:GetClipList() or {{}}) do
-    if not item and c:GetClipProperty("File Path") == path then item = c end
+    if not item and same_path(c:GetClipProperty("File Path"), path) then item = c end
   end
   for _, f in ipairs(folder:GetSubFolderList() or {{}}) do if not item then scan(f) end end
 end
@@ -1834,20 +1834,23 @@ def snippet_relink_media(folder: str) -> str:
     under `folder` mirrors the bin/sub-bin structure.
     """
     folder = os.path.expanduser(folder)
+    if os.sep == "\\":
+        folder = folder.replace("/", "\\")
+    folder = folder.rstrip(os.sep)  # the walk adds the separator itself
     return f"""-- resolve-pilot: relink_media
 {_PROJECT_PREAMBLE}local mp = project:GetMediaPool()
-local root_path = {to_lua(folder)}
+local root_path, sep = {to_lua(folder)}, {to_lua(os.sep)}
 local relinked, attempted = 0, 0
 local function walk(bin, rel)
   for _, clip in ipairs(bin:GetClipList() or {{}}) do
     if clip:GetClipProperty("Type") ~= "Folder" then
       attempted = attempted + 1
-      local target = root_path .. rel .. "/" .. clip:GetName()
+      local target = root_path .. rel .. sep .. clip:GetName()
       if clip:ReplaceClip(target) then relinked = relinked + 1 end
     end
   end
   for _, sub in ipairs(bin:GetSubFolderList() or {{}}) do
-    walk(sub, rel .. "/" .. sub:GetName())
+    walk(sub, rel .. sep .. sub:GetName())
   end
 end
 walk(mp:GetRootFolder(), "")
@@ -1902,8 +1905,28 @@ return {{ok = ok and true or false}}
 
 MEDIA_KINDS = ("both", "video", "audio")
 
-# Needs `project`. Defines mp, try, clip_path, same_path, find_item, open_bin,
-# describe_mpi, import_into.
+
+def _same_path_fn() -> str:
+    """Lua ``same_path(a, b)``: one file whatever its slashes, and on Windows (where the
+    path separator is a backslash) whatever its case, as the file system sees it."""
+    fold = "  a, b = a:lower(), b:lower()\n" if os.sep == "\\" else ""
+    return (
+        "local function same_path(a, b)\n"
+        '  if type(a) ~= "string" or type(b) ~= "string" or a == "" then return false end\n'
+        "  if a == b then return true end\n"
+        '  a, b = (a:gsub("\\\\", "/")), (b:gsub("\\\\", "/"))\n'
+        + fold
+        + "  return a == b\n"
+        "end\n"
+    )
+
+
+def _media_pool_fns() -> str:
+    """Needs `project`. Defines mp, try, clip_path, same_path, find_item, open_bin,
+    describe_mpi, import_into."""
+    return _MEDIA_POOL_FNS.replace("__SAME_PATH__", _same_path_fn())
+
+
 _MEDIA_POOL_FNS = """\
 local mp = project:GetMediaPool()
 local function try(obj, method, ...)
@@ -1914,11 +1937,7 @@ local function try(obj, method, ...)
   return nil
 end
 local function clip_path(mpi) return try(mpi, "GetClipProperty", "File Path") end
-local function same_path(a, b)
-  if type(a) ~= "string" or type(b) ~= "string" or a == "" then return false end
-  return a == b or a:gsub("\\\\", "/") == b:gsub("\\\\", "/")
-end
-local function find_item(folder, pred, recursive)
+__SAME_PATH__local function find_item(folder, pred, recursive)
   for _, mpi in ipairs(try(folder, "GetClipList") or {}) do
     if pred(mpi) then return mpi end
   end
@@ -2051,7 +2070,7 @@ def snippet_import_media(paths: list[str], bin: str | None = None) -> str:
         raise ValueError("paths is empty")
     full = [os.path.expanduser(str(p)) for p in paths]
     return f"""-- resolve-pilot: import_media
-{_PROJECT_PREAMBLE}{_MEDIA_POOL_FNS}local paths, bin_path = {to_lua(full)}, {to_lua(normalize_bin(bin))}
+{_PROJECT_PREAMBLE}{_media_pool_fns()}local paths, bin_path = {to_lua(full)}, {to_lua(normalize_bin(bin))}
 local before = mp:GetCurrentFolder()
 local folder, err, created = before, nil, {{}}
 if bin_path then
@@ -2107,7 +2126,7 @@ def snippet_append_clips(
     if new_timeline_fps is not None and not new_timeline:
         raise ValueError("new_timeline_fps only applies with new_timeline")
     return f"""-- resolve-pilot: append_clips
-{_PROJECT_PREAMBLE}{_MEDIA_POOL_FNS}local clips = {to_lua(rows)}
+{_PROJECT_PREAMBLE}{_media_pool_fns()}local clips = {to_lua(rows)}
 local want_name, new_name, new_fps = {to_lua(timeline)}, {to_lua(new_timeline)}, {to_lua(new_timeline_fps)}
 local function round(x) return math.floor(x + 0.5) end
 local function find_timeline(name)

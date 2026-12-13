@@ -15,7 +15,7 @@ import platform
 import shutil
 from pathlib import Path
 
-from resolve_pilot._paths import state_dir
+from resolve_pilot._paths import env_path, state_dir
 
 SUBDIR = "resolve-pilot"
 
@@ -75,9 +75,9 @@ def builtin_lut(name: str) -> Path:
 
 def lut_dirs() -> list[Path]:
     """Resolve's LUT folders on this OS, the one we write to first."""
-    override = os.environ.get("RESOLVE_PILOT_LUT_DIR")
+    override = env_path("RESOLVE_PILOT_LUT_DIR")
     if override:
-        return [Path(override).expanduser()]
+        return [override]
     system = platform.system()
     if system == "Darwin":
         return [Path("/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT")]

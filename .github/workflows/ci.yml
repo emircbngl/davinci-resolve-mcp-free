@@ -39,3 +39,16 @@ jobs:
       - run: brew install luajit
       - run: pip install -e ".[dev]"
       - run: pytest -q
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      # ffmpeg for the media tests. No LuaJIT here: the bridge tests skip.
+      - run: choco install ffmpeg -y --no-progress
+      - run: pip install -e ".[dev]"
+      - run: pytest -q

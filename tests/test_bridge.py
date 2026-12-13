@@ -42,11 +42,15 @@ def test_bridge_quotes_its_folder_and_does_not_name_a_client(tmp_path):
     assert "your MCP agent" in text
     doc = Path("resolve_pilot/mcp_server.py").read_text(encoding="utf-8").split('"""', 2)[1]
     assert "Claude" not in doc
+    assert "shell_quote(DIR)" in text
+
+
+@needs_luajit
+def test_bridge_shell_quotes_its_folder(tmp_path):
     assert _shell_quote(tmp_path, "/", "/tmp/bridge") == "'/tmp/bridge'"
     assert _shell_quote(tmp_path, "/", "/tmp/o'brien") == "'/tmp/o'\\''brien'"
     assert _shell_quote(tmp_path, "/", "/tmp/$(touch pwned)") == "'/tmp/$(touch pwned)'"
     assert _shell_quote(tmp_path, "\\", 'C:\\a%b"c') == '"C:\\a%%b""c"'
-    assert "shell_quote(DIR)" in text
 
 
 def test_render_script_bakes_in_folder_and_escapes_it(tmp_path):
@@ -370,12 +374,59 @@ def test_two_server_processes_share_one_bridge(live_bridge, tmp_path):
 
 
 def test_windows_non_ascii_profile_uses_the_short_path(monkeypatch, tmp_path):
+    from resolve_pilot import _paths
     from resolve_pilot.bridge import client
     monkeypatch.setattr(client.platform, "system", lambda: "Windows")
     monkeypatch.setattr(client, "home", lambda: tmp_path / "José" / ".resolve-pilot")
     short = tmp_path / "JOSE~1" / "bridge"
-    monkeypatch.setattr(client, "_windows_short_path", lambda p: short)
+    monkeypatch.setattr(_paths, "_windows_short_path", lambda p: short)
     assert client.bridge_dir() == short  # still inside the user's own profile
+
+
+def test_windows_non_ascii_state_folders_reach_resolve_by_their_short_path(monkeypatch, tmp_path):
+    # Stills, exports and .drp backups are written by Resolve itself into state_dir().
+    from resolve_pilot import _paths
+    monkeypatch.setattr(_paths.platform, "system", lambda: "Windows")
+    monkeypatch.setenv("RESOLVE_PILOT_HOME", str(tmp_path / "José" / ".resolve-pilot"))
+    monkeypatch.setattr(_paths, "_windows_short_path", lambda p: tmp_path / "JOSE~1" / p.name)
+    for name in ("stills", "exports", "backups"):
+        assert _paths.state_dir(name) == tmp_path / "JOSE~1" / name
+
+
+def test_heartbeat_read_mid_replace_on_windows_is_retried(monkeypatch):
+    # Windows refuses to open a file while the bridge renames over it (WinError 5).
+    from resolve_pilot.bridge import client
+    beat = client.bridge_dir() / "heartbeat"
+    beat.write_text(f"{time.time():.0f} {client.__version__} tok", encoding="utf-8")
+    real, refused = Path.read_text, []
+
+    def read_text(self, *args, **kwargs):
+        if self == beat and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(client.time, "sleep", lambda s: None)
+    st = client.status()
+    assert len(refused) == 2 and st.running is True and st.detail.startswith("Bridge is running")
+
+
+def test_relative_folder_overrides_are_made_absolute(monkeypatch, tmp_path):
+    # A workspace MCP config may say ".resolve-pilot"; Resolve would read that against
+    # its own working directory.
+    from resolve_pilot import _paths, luts
+    from resolve_pilot.bridge import client
+    monkeypatch.chdir(tmp_path)
+    for var in ("RESOLVE_PILOT_HOME", "RESOLVE_PILOT_BRIDGE_DIR", "RESOLVE_PILOT_SCRIPTS_DIR",
+                "RESOLVE_PILOT_LUT_DIR"):
+        monkeypatch.setenv(var, var.lower())
+    cwd = Path.cwd()
+    assert _paths.home() == cwd / "resolve_pilot_home"
+    assert _paths.state_dir("exports") == cwd / "resolve_pilot_home" / "exports"
+    assert client.bridge_dir() == cwd / "resolve_pilot_bridge_dir"
+    assert client.scripts_menu_dir() == cwd / "resolve_pilot_scripts_dir"
+    assert luts.lut_dirs() == [cwd / "resolve_pilot_lut_dir"]
 
 
 @needs_luajit
@@ -482,6 +533,22 @@ def test_add_subtitles_lands_captions_at_srt_times(live_bridge, tmp_path):
     assert refused["ok"] is False and "already has 2 captions" in refused["error"]
     again = mcp_server.add_subtitles(srt_path=str(srt), replace=True)
     assert again["removed"] == 2 and again["cue_count"] == 2 and again["imported"] is False
+
+
+@needs_luajit
+def test_add_subtitles_on_windows_finds_the_pool_item_whatever_its_case(live_bridge, tmp_path,
+                                                                        monkeypatch):
+    # Resolve's ImportMedia returns nothing for a file already in the pool, so a missed
+    # match used to end in "Resolve could not import".
+    from resolve_pilot import mcp_server
+    srt = tmp_path / "a.srt"
+    srt.write_text(_SRT, encoding="utf-8")
+    assert mcp_server.add_subtitles(srt_path=str(srt))["imported"] is True
+    with monkeypatch.context() as m:
+        m.setattr("os.sep", "\\")
+        code = lua.snippet_add_subtitles(str(srt).upper().replace("/", "\\"), replace=True)
+    out = bridge.exec_lua(code).result
+    assert out["ok"] is True and out["imported"] is False and out["removed"] == 2
 
 
 @needs_luajit
@@ -779,10 +846,11 @@ def test_back_to_back_requests_never_see_a_stale_busy_flag(live_bridge):
 
 
 def test_windows_without_short_names_refuses_instead_of_sharing(monkeypatch, tmp_path):
+    from resolve_pilot import _paths
     from resolve_pilot.bridge import client
     monkeypatch.setattr(client.platform, "system", lambda: "Windows")
     monkeypatch.setattr(client, "home", lambda: tmp_path / "José" / ".resolve-pilot")
-    monkeypatch.setattr(client, "_windows_short_path", lambda p: None)
+    monkeypatch.setattr(_paths, "_windows_short_path", lambda p: None)
     with pytest.raises(bridge.BridgeError, match="RESOLVE_PILOT_BRIDGE_DIR"):
         client.render_script()
 
@@ -1003,3 +1071,35 @@ def test_a_bridge_started_without_a_working_resolve_keeps_waiting(tmp_path):
     finally:
         out = stop_bridge(proc)
     assert "stopped (stop requested)" in out and "Resolve quit" not in out
+
+
+@needs_luajit
+def test_a_reply_windows_will_not_let_the_bridge_rename_still_arrives(tmp_path):
+    # On Windows the rename onto response.json fails while the host or antivirus holds
+    # the file open. The bridge has already reported idle by then, so a dropped reply left
+    # the host waiting out its whole timeout and the agent re-running a finished edit.
+    from tests.conftest import MOCK_RESOLVE
+    script, runner = tmp_path / "bridge.lua", tmp_path / "runner.lua"
+    script.write_text(bridge.render_script(idle_minutes=1), encoding="utf-8")
+    runner.write_text(
+        f"dofile({lua.lua_string(str(MOCK_RESOLVE))})\n"
+        "local real, refused = os.rename, 0\n"
+        "os.rename = function(a, b)\n"
+        "  if b:match('response%.json$') and refused < 12 then\n"
+        "    refused = refused + 1\n"
+        "    return nil, b .. ': Permission denied', 13\n"
+        "  end\n"
+        "  return real(a, b)\n"
+        "end\n"
+        f"local chunk = assert(loadfile({lua.lua_string(str(script))}))\n"
+        "setfenv(chunk, setmetatable({}, {__index = _G}))\nchunk()\n", encoding="utf-8")
+    proc = subprocess.Popen([LUAJIT, str(runner)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not bridge.status().running and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert bridge.exec_lua("return 7", timeout=10).result == 7
+        assert bridge.exec_lua("return 8", timeout=10).result == 8
+        assert not (bridge.bridge_dir() / "response.json.tmp").exists()
+    finally:
+        stop_bridge(proc)

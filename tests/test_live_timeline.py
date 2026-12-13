@@ -526,6 +526,46 @@ def test_studio_render_does_not_queue_when_resolve_refuses(monkeypatch):
     assert settings["ok"] is False and "settings" in settings["error"].lower() and blocked.jobs == []
 
 
+def test_studio_add_subtitles_on_windows_finds_the_pool_item_whatever_its_case(monkeypatch):
+    class Item:
+        def GetClipProperty(self, key):
+            return "Subtitle" if key == "Type" else "C:\\Footage\\Subs.srt"
+
+    class Folder:
+        def GetClipList(self):
+            return [Item()]
+
+        def GetSubFolderList(self):
+            return []
+
+    class Pool:
+        def GetRootFolder(self):
+            return Folder()
+
+        def ImportMedia(self, paths):
+            return []  # what Resolve answers for a file already in the pool
+
+    class Timeline:
+        def GetTrackCount(self, kind):
+            return 1
+
+        def GetItemListInTrack(self, kind, index):
+            return ["caption"]
+
+    class Project:
+        def GetMediaPool(self):
+            return Pool()
+
+    monkeypatch.setattr("os.sep", "\\")
+    monkeypatch.setattr(actions, "get_resolve", lambda: None)
+    monkeypatch.setattr(actions, "_current_project", lambda: Project())
+    monkeypatch.setattr(actions, "_current_timeline", lambda: Timeline())
+    monkeypatch.setattr(actions, "_timeline_fps", lambda project, tl: 24.0)
+    out = actions.add_subtitles("c:/footage/subs.srt")
+    # Found in the pool: it gets as far as the captions already on the track.
+    assert out["ok"] is False and "already has 1 captions" in out["error"]
+
+
 def test_studio_replace_does_not_append_when_captions_stay(monkeypatch, tmp_path):
     srt = tmp_path / "a.srt"
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")

@@ -20,7 +20,7 @@ from typing import Any
 
 from resolve_pilot import __version__, traps
 from resolve_pilot._filelock import LockTimeout, file_lock
-from resolve_pilot._paths import home
+from resolve_pilot._paths import ascii_on_windows, env_path, home
 from resolve_pilot.lua_snippets.library import lua_string
 
 SCRIPT_NAME = "ResolvePilotBridge.lua"
@@ -94,36 +94,14 @@ class BridgeResult:
         return d
 
 
-def _windows_short_path(p: Path) -> Path | None:
-    """The ASCII 8.3 alias of an existing folder, if the volume has one."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        fn = ctypes.windll.kernel32.GetShortPathNameW
-        fn.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
-        buf = ctypes.create_unicode_buffer(1024)
-        n = fn(str(p), buf, len(buf))
-        return Path(buf.value) if 0 < n < len(buf) else None
-    except Exception:
-        return None
-
-
 def bridge_dir() -> Path:
     """Folder shared with the bridge. ``RESOLVE_PILOT_BRIDGE_DIR`` overrides it.
 
-    On Windows the bridge's LuaJIT opens files through the ANSI code page, so a
-    profile path like C:\\Users\\José would be unreachable; the folder's 8.3 short
-    name (pure ASCII, still inside the user's own profile) is used instead.
+    On Windows a non-ASCII folder is given by its 8.3 short name (``ascii_on_windows``).
     """
-    env = os.environ.get("RESOLVE_PILOT_BRIDGE_DIR")
-    p = Path(env).expanduser() if env else home() / "bridge"
+    p = env_path("RESOLVE_PILOT_BRIDGE_DIR") or home() / "bridge"
     p.mkdir(parents=True, exist_ok=True)
-    if platform.system() == "Windows" and not str(p).isascii():
-        short = _windows_short_path(p)
-        if short is not None and str(short).isascii():
-            return short
-    return p
+    return ascii_on_windows(p)
 
 
 def render_script(idle_minutes: int = DEFAULT_IDLE_MINUTES, directory: Path | None = None) -> str:
@@ -166,9 +144,9 @@ def scripts_menu_dir(scope: str = "user") -> Path:
     """
     if scope not in ("user", "all"):
         raise ValueError("scope must be 'user' or 'all'")
-    override = os.environ.get("RESOLVE_PILOT_SCRIPTS_DIR")
+    override = env_path("RESOLVE_PILOT_SCRIPTS_DIR")
     if override:
-        return Path(override).expanduser()
+        return override
     sysname = platform.system()
     if sysname == "Darwin":
         base = (
@@ -230,15 +208,23 @@ def _pid_alive(pid: int) -> bool | None:
 
 
 def _read_heartbeat(beat: Path) -> tuple[list[str], float] | None:
-    # The bridge replaces the file by rename; on Windows there is a brief gap
-    # between removing the old file and renaming the new one, so look twice.
-    for attempt in range(2):
+    # The bridge replaces the file by rename; on Windows there is a brief gap between
+    # removing the old file and renaming the new one, and opening it mid-replace is
+    # refused (PermissionError), so look again.
+    for attempt in range(3):
         try:
-            return beat.read_text(encoding="utf-8", errors="replace").split(), beat.stat().st_mtime
-        except FileNotFoundError:
-            if attempt == 0:
+            fields = beat.read_text(encoding="utf-8", errors="replace").split()
+            break
+        except (FileNotFoundError, PermissionError):
+            if attempt < 2:
                 time.sleep(0.05)
-    return None
+    else:
+        return None
+    try:
+        mtime = beat.stat().st_mtime
+    except OSError:
+        mtime = 0.0  # only used when the heartbeat's own time cannot be read
+    return fields, mtime
 
 
 # Bridges (by token) whose process id this server has seen alive. Only for those does

@@ -3,8 +3,10 @@ the clips that are HLG) and in the preview."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -81,7 +83,7 @@ def test_scan_folder_and_export_say_so(footage, tmp_path):
     folder.mkdir()
     for key in ("hlg", "pq", "plain"):
         shutil.copy(footage[key], folder)
-    rows = {r["path"].rsplit("/", 1)[-1]: r for r in mcp_server.scan_folder(str(folder))["files"]}
+    rows = {Path(r["path"]).name: r for r in mcp_server.scan_folder(str(folder))["files"]}
     assert rows["phone hdr.mp4"]["hdr"] == "hlg" and rows["hdr10.mp4"]["hdr"] == "pq"
     assert "hdr" not in rows["plain.mp4"]
 
@@ -280,7 +282,9 @@ def test_an_ffmpeg_without_lut3d_is_said_not_hidden(footage, tmp_path, monkeypat
 
 @needs_ffmpeg
 def test_the_lut_is_found_in_a_home_with_awkward_characters(footage, tmp_path, monkeypatch):
-    monkeypatch.setenv("RESOLVE_PILOT_HOME", str(tmp_path / "Emir's home, 50% [new]: x"))
+    # A colon is not allowed in a Windows file name.
+    awkward = "Emir's home, 50% [new]" + (" x" if os.name == "nt" else ": x")
+    monkeypatch.setenv("RESOLVE_PILOT_HOME", str(tmp_path / awkward))
     out = preview.render(_plan(footage["hlg"]), tmp_path / "p.mp4", height=90)
     assert out["hlg_sources_converted"] == 1
     assert _rgb(out["path"]) == pytest.approx(luts.hlg_to_rec709(*_rgb(footage["hlg"])), abs=0.02)

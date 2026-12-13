@@ -1,9 +1,14 @@
 """Smoke tests for the Lua snippet renderers."""
 from __future__ import annotations
 
+import os
+import subprocess
+
 import pytest
 
 from resolve_pilot.lua_snippets import library as lua
+from resolve_pilot.studio_api import actions
+from tests.conftest import LUAJIT, needs_luajit
 
 
 def test_validate_color_rejects_unknown():
@@ -26,12 +31,47 @@ def test_set_clip_color_track_and_color():
     assert "V%d" in code  # printf-style format string in the Lua source
 
 
-def test_relink_media_uses_relative_walk():
+def test_relink_media_uses_relative_walk(monkeypatch):
+    monkeypatch.setattr(os, "sep", "/")
     code = lua.snippet_relink_media("/Volumes/MyFootage")
     assert "/Volumes/MyFootage" in code
     # The fixed version threads a `rel` argument through the recursive walk.
     assert "walk(sub, rel" in code
     assert "walk(mp:GetRootFolder(), \"\")" in code
+
+
+def test_relink_media_on_windows_builds_one_separator_paths(monkeypatch):
+    monkeypatch.setattr(os, "sep", "\\")
+    code = lua.snippet_relink_media("D:/Footage/")
+    assert 'local root_path, sep = "D:\\\\Footage", "\\\\"' in code
+    assert '"/"' not in code  # no mixed C:\\Media\\/Bin/clip.mov
+
+
+def test_relink_media_strips_a_trailing_slash(monkeypatch):
+    monkeypatch.setattr(os, "sep", "/")
+    code = lua.snippet_relink_media("/Volumes/MyFootage/")
+    assert 'local root_path, sep = "/Volumes/MyFootage", "/"' in code
+
+
+# Drive letter casing from Path.resolve() and from Resolve's media pool may differ.
+_SAME_FILE = ("c:\\Footage\\Clip.mp4", "C:/footage/clip.MP4")
+
+
+def _lua_same_path(a: str, b: str) -> bool:
+    chunk = lua._same_path_fn() + f"io.write(tostring(same_path({lua.to_lua(a)}, {lua.to_lua(b)})))"
+    out = subprocess.run([LUAJIT, "-"], input=chunk, capture_output=True, text=True, check=True)
+    return out.stdout == "true"
+
+
+@needs_luajit
+def test_same_path_ignores_case_on_windows_only(monkeypatch):
+    monkeypatch.setattr(os, "sep", "/")
+    assert _lua_same_path(*_SAME_FILE) is False  # case matters on Linux
+    assert actions._same_path(*_SAME_FILE) is False
+    monkeypatch.setattr(os, "sep", "\\")
+    assert _lua_same_path(*_SAME_FILE) is True
+    assert actions._same_path(*_SAME_FILE) is True
+    assert _lua_same_path("C:\\a.mp4", "C:\\b.mp4") is False
 
 
 def test_list_snippets_matches_renderers():

@@ -94,7 +94,7 @@ def test_captions_ride_along_as_a_subtitle_track(counter, tmp_path):
     out = preview.render(_plan((0.0, 2.0), source=counter["clip"]), tmp_path / "p.mp4", height=90, cues=cues)
     assert out["captions"] == 2
     srt = subprocess.run([FFMPEG, "-loglevel", "error", "-i", out["path"], "-map", "0:s:0", "-f", "srt", "-"],
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
     assert "00:00:00,200 --> 00:00:00,900\nMerhaba" in srt and "ikinci satır" in srt
 
 
@@ -198,7 +198,7 @@ def test_render_preview_carries_the_captions_of_the_cut(media, isolated_home):
     out = mcp_server.render_preview(pid, transcript_ids=[tid], wait_seconds=120)
     assert out["cached"] is False and out["captions"] == 1 and out["caption_warnings"] == []
     srt = subprocess.run([FFMPEG, "-loglevel", "error", "-i", out["path"], "-map", "0:s:0", "-f", "srt", "-"],
-                         capture_output=True, text=True, check=True).stdout
+                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
     # Said 0.2 s into the third clip, which starts at 1.25 s on the timeline.
     assert "00:00:01,450 -->" in srt and "Hello there." in srt
 

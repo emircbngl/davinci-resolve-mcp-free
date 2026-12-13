@@ -141,19 +141,26 @@ local function write_file(path, content)
   return false
 end
 
-local function write_atomic(path, content)
-  local tmp = path .. ".tmp"
-  if not write_file(tmp, content) then return false end
-  if rename(tmp, path) then return true end
-  remove(path) -- Windows cannot rename onto an existing file
-  return rename(tmp, path) and true or false
-end
-
 local function sleep(sec)
   if bmd and bmd.wait then bmd.wait(sec) return end
   if os_execute and SEP == "/" then os_execute("sleep " .. sec) return end
   local t = os_clock() + sec
   while os_clock() < t do end
+end
+
+local function write_atomic(path, content)
+  local tmp = path .. ".tmp"
+  if not write_file(tmp, content) then return false end
+  -- On Windows the rename fails while the host (or antivirus) has the target open,
+  -- so try again shortly.
+  for attempt = 1, 3 do
+    if rename(tmp, path) then return true end
+    remove(path) -- Windows cannot rename onto an existing file
+    if rename(tmp, path) then return true end
+    if attempt < 3 then sleep(0.05) end
+  end
+  remove(tmp)
+  return false
 end
 
 -- The host checks this process id to tell a long request from a bridge that died
@@ -416,13 +423,19 @@ local function answer(id, raw)
   return text
 end
 
+-- A reply that could not be written yet: the main loop keeps trying until it lands or
+-- the next request comes. The host is still waiting for it, and the bridge already
+-- reports idle.
+local unsent
+
 local function handle(id, raw, before_reply)
   local text = answer(id, raw)
   -- Clear "busy" before the reply lands: a client that reads the reply and sends its
   -- next request at once must not see the previous request still running.
   if before_reply then pcall(before_reply) end
   if not write_atomic(RESP, text) then
-    log("[bridge] could not write " .. RESP)
+    log("[bridge] could not write " .. RESP .. " yet; trying again")
+    unsent = text
   end
 end
 
@@ -595,10 +608,12 @@ local tick = 0
 local reason = "idle timeout"
 while true do
   tick = tick + 1
+  if unsent and write_atomic(RESP, unsent) then unsent = nil end
   if exists(REQ) then
     if superseded() then reason = "another bridge started"; break end
     local req = read_file(REQ)
     remove(REQ)
+    unsent = nil -- its client has given up: a new request only comes after it
     if req then serve(req) end
     last_activity = os_time()
     -- A newer bridge may have started while this request ran; never overwrite it.

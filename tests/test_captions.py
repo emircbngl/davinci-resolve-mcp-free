@@ -7,6 +7,7 @@ from resolve_pilot.editorial import captions
 from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial.roughcut import RoughCutClip, RoughCutPlan, plan_to_timeline_spec
 from resolve_pilot.exporters.fcpxml import build_fcpxml
+from resolve_pilot.lua_snippets.library import lua_string
 from resolve_pilot.transcribe.whisper import Segment, Word
 
 SOURCE = "/media/talk.mov"
@@ -253,7 +254,7 @@ def test_add_subtitles_for_a_plan_writes_the_cut_captions(talk):
     tid = mcp_server.transcribe_audio(str(path), language="tr")["transcript_id"]
     pid = mcp_server.plan_from_transcript(transcript_id=tid, segment_indices=[3, 0])["plan_id"]
     out = mcp_server.add_subtitles(plan_id=pid, channel="manual")
-    assert out["channel"] == "manual" and out["srt_path"] in out["lua_code"]
+    assert out["channel"] == "manual" and lua_string(out["srt_path"]) in out["lua_code"]
     assert [c[2][:5] for c in _read_srt(out["srt_path"])] == ["Hepsi", "Merha"]
     with pytest.raises(ValueError, match="not both"):
         mcp_server.add_subtitles(srt_path=out["srt_path"], plan_id=pid, channel="manual")

@@ -477,9 +477,15 @@ def _clip_path(mpi):
 
 
 def _same_path(a, b) -> bool:
+    """Twin of the Lua same_path: slashes never matter, case not on Windows."""
     if not isinstance(a, str) or not isinstance(b, str) or not a:
         return False
-    return a == b or a.replace("\\", "/") == b.replace("\\", "/")
+    if a == b:
+        return True
+    a, b = a.replace("\\", "/"), b.replace("\\", "/")
+    if os.sep == "\\":
+        a, b = a.lower(), b.lower()
+    return a == b
 
 
 def _find_item(folder, pred, recursive: bool):
@@ -781,7 +787,7 @@ def add_subtitles(srt_path: str, replace: bool = False) -> dict[str, Any]:
     def scan(folder) -> None:
         nonlocal item
         for c in folder.GetClipList() or []:
-            if item is None and c.GetClipProperty("File Path") == srt_path:
+            if item is None and _same_path(c.GetClipProperty("File Path"), srt_path):
                 item = c
         for f in folder.GetSubFolderList() or []:
             if item is None:
