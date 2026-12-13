@@ -59,6 +59,10 @@ LIVE: dict[str, LiveCheck] = {
     "manage_projects": _r20("bridge", "list; create a scratch project (listed once saved); open the "
                                       "test project again with its current timeline; wrong names"),
     "edit_markers": _r20("bridge"),
+    "export_chapters": LiveCheck("21.2.0 Free", "macOS", "console",
+                                 "five Turkish-named markers of one color: one 5 s after another and "
+                                 "one 5 s before the end dropped and said; background run with "
+                                 "Finder frontmost"),
     "render_status": _r20("bridge"),
     "open_page": _r20("bridge", "all seven pages"),
     "timeline_frames": _r20("bridge", "playhead and page put back"),
@@ -125,7 +129,6 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
-    "export_chapters": "new in 0.5.0; from timeline markers not yet run in Resolve",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
