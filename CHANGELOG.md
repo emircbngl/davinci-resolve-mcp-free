@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0
+
+Finishing a video for YouTube, and Windows taken seriously. `mix_audio` takes up the idea of #6 (arewehuman).
+
+### Added
+- `mix_audio`: speech evened out to a loudness target (-14 LUFS by default), a song set below it and ducked while someone speaks (`ducking`: light / normal / strong / off; looped if shorter than the talk), then a two-pass loudnorm over the whole mix (true peak -1 dB). It writes a new 48 kHz WAV, or with `with_video=true` the video with the new sound and its picture copied, never over a source. It runs as a background job; a repeated call returns the file already made. `normalization` says whether one gain reached the target (`linear`) or loudnorm had to even it out (`dynamic`).
+- `export_chapters`: the chapter list for a YouTube description (`0:00 Intro`, `1:24 The climb`), from the current timeline's markers, a plan's named clips or a list. YouTube ignores a list that does not start at 0:00, has fewer than three chapters or one shorter than ten seconds: what can be repaired is, and listed in `changes`; the rest is in `problems`. Run live on 21.2.0 Free through the Console window.
+- `thumbnail_candidates`: each scene's sharpest, best-exposed frame, best first, as images or a contact sheet. One ffmpeg pass measures brightness and detail every half second; motion blur, soft focus, transitions and black frames score low. Cached per file.
+- The `resolve-youtube-finish` workflow guide: sound, chapters, thumbnail, render.
+- A Windows job in CI (Python 3.12, ffmpeg; the LuaJIT bridge tests skip there).
+
+### Fixed
+- Windows, from the November audit (`docs/audit-2026-11.md`):
+  - Stills, exports and backups in a profile like `C:\Users\José` reach Resolve by the folder's 8.3 short name, as the bridge folder already did (#3).
+  - Relative `RESOLVE_PILOT_HOME`, `RESOLVE_PILOT_BRIDGE_DIR`, `RESOLVE_PILOT_SCRIPTS_DIR` and `RESOLVE_PILOT_LUT_DIR` are made absolute before Resolve sees them (#3).
+  - Reading the bridge's heartbeat while it is being replaced (`PermissionError`) is retried instead of failing the status check (#4).
+  - Media pool paths match whatever their case and slash direction on Windows; `add_subtitles` finds an SRT already in the pool; `relink_media` builds paths with one kind of separator (#9).
+  - A reply the bridge could not write (the file held open) is written again until it lands, instead of being lost (#11).
+- ffmpeg and ffprobe output is read as UTF-8 everywhere. On Windows it was read as cp1252, so a file named with letters such as Ł or č failed in `probe_media` and everything built on it.
+- Thumbnail brightness on 10-bit (phone HLG) clips: frames are measured on the 8-bit scale. Found on a real iPhone clip before release.
+
 ## 0.4.0
 
 Contributions from BertoSanz (#8: Resolve from the Mac App Store, menus in Spanish) and arewehuman (#5: any MCP agent, Resolve 21.2.0 Free fixes, the Console kept out of sight).

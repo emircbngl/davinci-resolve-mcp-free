@@ -837,3 +837,44 @@ So parking gave nothing visible here and could leave the Console unusable: now o
 
 Not verified: the Spanish Console's window title (taken from its menu item); #5's tools
 on other MCP clients (Codex, Gemini...) beyond its author's report.
+
+# 0.5.0 — audio, YouTube, Windows, PyPI
+
+Emir, after 0.4.0: "3ü okay ama daha fazlası lazım" (yes to #6's good parts, the Spanish
+Console check and PyPI; and more). Plan approved as written in plan mode.
+
+## Plan
+- [x] Windows: a windows-latest CI job; audit #3 (non-ASCII and relative paths), #4
+      (heartbeat PermissionError), #9 (separators and case in relink / subtitles /
+      same_path), #11 (bridge.lua reply write). Linux LUT dir (#8) only if documented.
+- [x] `export_chapters`: YouTube chapters from timeline markers or a plan (first at 0:00,
+      at least 3, each at least 10 s), pure core in editorial/, tested without Resolve.
+- [x] `thumbnail_candidates`: the sharpest, best-exposed frame per scene; images or a
+      contact sheet; background job for long videos.
+- [x] `mix_audio` (idea from #6, arewehuman): speech to -14 LUFS, music ducked under
+      speech, a new file, never over the source; a background job, not a blocking call.
+- [ ] 0.5.0: full suite, ruff, README matrix, push, all CI green, tag, release.
+- [ ] Then, each with Emir: the Spanish Console title (needs a Resolve restart), PyPI
+      (after his pending publisher), closing issue #4 (draft first).
+
+## Review
+
+- Windows (a subagent, checked here): audit #3, #4, #9, #11 fixed, each with a test shown
+  red without its fix; a windows-latest CI job (no LuaJIT there: bridge tests skip). No
+  test was skipped on Windows: the POSIX-only ones were tests, now fixed. Not done: the
+  Linux LUT folder (#8), not documented where I could check; `_wfopen` in bridge.lua's
+  FFI fallback (21.1.0-21.1.1 Free only).
+- ffmpeg/ffprobe output decoded as UTF-8 everywhere (found by the subagent): a test
+  decoding as cp1252, the way Windows does, fails without it.
+- export_chapters: 10 tests, each rule shown red without it. Live on 21.2.0 Free, Console
+  window, test project: five Purple markers -> three chapters, the 5 s-apart and the
+  5 s-before-the-end ones dropped and said; 0.27 s; Finder stayed in front; markers removed.
+- thumbnail_candidates: on a real iPhone HLG clip (IMG_8061, 4K) brightness came out 2.39
+  of 1 -- 10-bit values; fixed by measuring on 8-bit, with a test. Then 38.6 s for the
+  clip, two candidates. The score is the whole frame: one candidate had a sharp face
+  behind a blurred hand (said in the tool and the guide).
+- mix_audio: tests measure the mix's loudness (-14 +-1 LU), the music 6 dB+ lower under
+  speech, the loop, no write over a source, no second file on a repeat, the remux. On the
+  real clip -16.1 -> -14.3 LUFS, true peak -1.0, `normalization: dynamic` (one gain would
+  have passed the peak limit) -- why that field exists.
+- Schema guard 50k -> 55k for three new tools (52 tools were 48.9k).
