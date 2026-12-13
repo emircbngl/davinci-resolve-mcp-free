@@ -62,6 +62,7 @@ from resolve_pilot.analyzers import speech as speech_levels
 from resolve_pilot._paths import state_dir
 from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import captions, review, wordcut
+from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
@@ -3040,6 +3041,72 @@ def edit_markers(
                                                         name, note, new_color), None, channel)
 
 
+class ChapterIn(BaseModel):
+    seconds: float = Field(ge=0)
+    title: str
+
+
+def _plan_chapters(plan_id: str) -> tuple[list[chapters_lib.Chapter], float]:
+    """A chapter at every named clip of the plan, where export_fcpxml puts that clip."""
+    plan = store.load_plan(plan_id)
+    spec = roughcut.plan_to_timeline_spec(plan)
+    lay = fcpxml_export.layout(spec)
+    found = [chapters_lib.Chapter(lay.bounds[i] / spec.fps, c.name.strip())
+             for i, c in enumerate(plan.clips) if c.name and c.name.strip()]
+    return found, lay.total_frames / spec.fps
+
+
+@tool(WRITE_FILES, title="Export YouTube chapters")
+def export_chapters(
+    plan_id: Annotated[str | None, Field(description="A chapter at each named clip of this plan.")] = None,
+    chapters: Annotated[list[ChapterIn] | None, Field(description="Or the chapters themselves.")] = None,
+    marker_color: Annotated[str | None, Field(description="Timeline markers (the default): only this color.")] = None,
+    custom_data_prefix: Annotated[str | None, Field(description="...or only these customData.")] = None,
+    duration_seconds: Annotated[float | None, Field(ge=0, description=(
+        "Video length, to check the last chapter (from the plan with plan_id)."))] = None,
+    intro_title: Annotated[str, Field(description="Put at 0:00 when nothing starts there.")] = "Intro",
+    out_path: Annotated[str | None, Field(description="Also write the text here.")] = None,
+    overwrite: Overwrite = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """YouTube chapters for the video description: `0:00 Intro`, `1:24 The climb`, ...
+
+    From timeline markers (a marker's name, else its note, is the title), a plan's named
+    clips, or a list. YouTube shows chapters only if the first is at 0:00, there are at
+    least 3 and each lasts at least 10 s: what breaks this is repaired and listed in
+    `changes`; what cannot be is in `problems` (`valid` false). Paste `text` as it is.
+    """
+    if plan_id is not None and chapters is not None:
+        raise ValueError("Pass plan_id or chapters, not both.")
+    source: dict[str, Any]
+    duration = duration_seconds
+    if chapters is not None:
+        found = [chapters_lib.Chapter(c.seconds, c.title) for c in chapters]
+        source = {"source": "chapters"}
+    elif plan_id:
+        found, plan_duration = _plan_chapters(plan_id)
+        duration = plan_duration if duration is None else duration
+        source = {"source": "plan", "plan_id": plan_id}
+    else:
+        out = control.perform(lua_lib.snippet_edit_markers("list", color=marker_color,
+                                                           custom_data_prefix=custom_data_prefix),
+                              None, channel)
+        if out.get("channel") == "manual" or not out.get("ok"):
+            return out
+        found = [chapters_lib.Chapter(float(m["seconds"]), str(m.get("name") or m.get("note") or ""))
+                 for m in out.get("markers") or []]
+        source = {"source": "timeline markers", "channel": out["channel"], "timeline": out.get("timeline")}
+    result = {**source, **chapters_lib.youtube_chapters(found, duration, intro_title)}
+    if duration is None:
+        result["note"] = "The last chapter's length was not checked: pass duration_seconds."
+    if out_path:
+        target = _explicit_output(out_path, overwrite)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(result["text"] + "\n", encoding="utf-8")
+        result["path"] = str(target)
+    return result
+
+
 class TimelinePosition(BaseModel):
     seconds: float | None = Field(None, ge=0, description="Offset from the timeline start.")
     frame: int | None = Field(None, ge=0, description="Frame offset from the timeline start.")
@@ -3247,6 +3314,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "make_format_version": _LUA_ONLY,
     "manage_timelines": _LUA_ONLY,
     "edit_markers": _LUA_ONLY,
+    "export_chapters": _LUA_ONLY,
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
     "send_keystroke": ["macos_ui"],

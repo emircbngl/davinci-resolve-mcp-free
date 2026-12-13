@@ -125,6 +125,7 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "export_chapters": "new in 0.5.0; from timeline markers not yet run in Resolve",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "

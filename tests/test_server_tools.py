@@ -41,7 +41,7 @@ EXPECTED_TOOLS = {
     # plan
     "plan_from_transcript", "plan_from_scenes", "create_plan", "get_plan", "edit_plan",
     # export
-    "export_fcpxml", "export_srt", "render_preview",
+    "export_fcpxml", "export_srt", "render_preview", "export_chapters",
     # resolve
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
@@ -56,7 +56,7 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 52
+    assert len(EXPECTED_TOOLS) == 53
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
@@ -344,4 +344,6 @@ def test_advertised_schemas_carry_no_generated_titles():
         assert "\n    " not in (t["description"] or ""), name  # docstring indentation removed
     # A parameter that is itself called "title" survives.
     assert "title" in listed["create_plan"]["inputSchema"]["properties"]
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 50_000
+    # A guard against bloat (generated titles, long descriptions), not a fixed size: 52 tools
+    # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 55_000
