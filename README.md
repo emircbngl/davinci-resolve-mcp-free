@@ -20,6 +20,16 @@ If you only have the free Blackmagic download — this is for you.
 
 ## Installation
 
+From PyPI, into a virtual environment of its own:
+
+```bash
+python3 -m venv ~/resolve-pilot     # Windows: py -m venv %USERPROFILE%\resolve-pilot, then its Scripts\pip
+~/resolve-pilot/bin/pip install "davinci-resolve-mcp-free[transcribe,ui]"   # Apple Silicon
+# ~/resolve-pilot/bin/pip install "davinci-resolve-mcp-free[transcribe-cpu]"   # Windows / Linux / Intel Mac (faster-whisper)
+```
+
+Or from source, to change the code:
+
 ```bash
 git clone https://github.com/emircbngl/davinci-resolve-mcp-free.git
 cd davinci-resolve-mcp-free
@@ -37,7 +47,7 @@ Requirements that should already be on the machine:
 
 ## Connecting your agent
 
-Point your MCP client at the absolute path to `.venv/bin/resolve-pilot` inside your checkout (on Windows: `C:\path\to\davinci-resolve-mcp-free\.venv\Scripts\resolve-pilot.exe`). Ready-to-copy templates for every client live in [`examples/`](examples/).
+Point your MCP client at the absolute path to `resolve-pilot` in that environment: `~/resolve-pilot/bin/resolve-pilot` written out in full (e.g. `/Users/you/resolve-pilot/bin/resolve-pilot`), or `.venv/bin/resolve-pilot` inside your checkout. On Windows it is `Scripts\resolve-pilot.exe` in the environment, e.g. `C:\Users\you\resolve-pilot\Scripts\resolve-pilot.exe`. The templates below use the checkout path; swap in yours. Ready-to-copy templates for every client live in [`examples/`](examples/).
 
 **Claude Desktop** — merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`; see [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
 
