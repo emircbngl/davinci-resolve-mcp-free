@@ -1,0 +1,40 @@
+---
+name: resolve-youtube-finish
+description: Finish an edited video for YouTube — even the sound and duck the music, write the chapter list for the description, pick thumbnail frames, render. Use for "make it ready for YouTube", "add chapters", "fix the audio levels", "find a thumbnail".
+---
+
+# resolve-youtube-finish
+
+The last steps after the cut: sound, chapters, thumbnail, render.
+
+## When to use
+
+- "Make this ready for YouTube"
+- "The voice is too quiet / the music drowns it out"
+- "Write the chapters for the description"
+- "Find me a good thumbnail frame"
+
+## Workflow
+
+1. **Sound** — `mix_audio(path, music_path=..., out_path=...)`.
+   - Speech goes to -14 LUFS (YouTube's level; `target_lufs=-16` for podcasts). With a song, the music sits `music_level_db` below the speech and is pressed down while someone speaks (`ducking`: light / normal / strong / off). A song shorter than the talk is looped.
+   - The result is a new 48 kHz WAV. With `with_video=true` you get the video back with the new sound and the picture copied as it was. The sources are never written over.
+   - Read `loudness_lufs` and `normalization`. `dynamic` means one gain could not reach the target without passing the -1 dB true peak, so the result was evened out dynamically. That is fine for speech; say so if the user asked for an untouched dynamic range.
+   - On `status: "running"`, call again with the same arguments.
+   - In Resolve: `import_media(paths=[...])`. Then put the WAV on its own track and mute the original sound (`set_tracks`), or edit with the remuxed video.
+2. **Chapters** — mark the chapter starts on the timeline with `add_markers` (the marker's name is the title). Then call `export_chapters(marker_color=..., duration_seconds=...)`.
+   - Take `duration_seconds` from `get_resolve_state` so the last chapter is checked too.
+   - From a plan: name the clips that start a chapter (`edit_plan` update `name=`), then `export_chapters(plan_id=...)`.
+   - YouTube shows chapters only if the first is at 0:00, there are at least 3 and each lasts 10 s or more. `changes` lists what was repaired (an Intro added at 0:00, chapters too close together dropped). `problems` lists what the user has to decide (`valid: false`). Give the user `text` to paste as it is.
+3. **Thumbnail** — `thumbnail_candidates(path, count=6)` returns each scene's sharpest, best-exposed frame, best first, as a contact sheet.
+   - The score measures the whole frame. A sharp face behind a blurred hand can still rank high, so look at the candidates before recommending one.
+   - Get the chosen frame at full size with `grab_frames(path, at_seconds=[t], width=1920, keep_files=true)`.
+4. **Render** — `queue_render(preset="YouTube - 1080p", start=true)`. A wrong preset name returns `available_presets`; pick from those, or pass `format="mp4", codec="H264"`. Then poll `render_status`.
+
+## Example
+
+User: *"My vlog is cut. Make the sound right with this song under it, and give me chapters."*
+
+1. `mix_audio("~/Vlog/cut.mov", music_path="~/Music/bed.mp3", with_video=true, out_path="~/Vlog/cut_mix.mov")` → `loudness_lufs: -14.0`.
+2. `get_resolve_state()` → the timeline lasts 612 s. Then `export_chapters(duration_seconds=612)` → `0:00 Intro`, `1:05 Market`, `4:40 Dinner`.
+3. `thumbnail_candidates("~/Vlog/cut_mix.mov")` → look at the contact sheet, and offer frames #1 and #3.

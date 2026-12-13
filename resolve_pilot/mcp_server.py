@@ -59,11 +59,13 @@ from resolve_pilot import __version__, _jobs, analyzers, bridge, control, luts, 
 from resolve_pilot.bridge import console
 from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
+from resolve_pilot.analyzers import thumbnails as thumbs
 from resolve_pilot._paths import state_dir
 from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import captions, review, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store
+from resolve_pilot.exporters import audio_mix
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -1170,6 +1172,59 @@ def scene_frames(
         return _frames_result(header, frames, labels, layout, folder, keep_files, "scene_frames")
 
 
+def _thumbs_job(path: str, wait_seconds: float, refresh: bool = False) -> dict[str, Any]:
+    return _analysis_job(
+        "thumbs", path, [2.0, "8-bit"],   # a new measurement gets a new cache key
+        lambda: thumbs.score_frames(path, 2.0),
+        lambda rows: [[f.t, f.luma, f.detail] for f in rows],
+        lambda rows: [thumbs.FrameScore(float(t), float(y), float(d)) for t, y, d in rows],
+        wait_seconds, refresh)
+
+
+@tool(READ, title="Thumbnail candidates")
+def thumbnail_candidates(
+    path: str,
+    count: Annotated[int, Field(ge=1, le=24, description="How many candidates, best first.")] = 6,
+    threshold: Annotated[float, Field(ge=0, le=100, description="As in detect_scenes.")] = 10.0,
+    layout: Layout = "grid",
+    width: FrameWidth = 480,
+    wait_seconds: JobWait = 45.0,
+    refresh: bool = False,
+    keep_files: KeepFiles = False,
+) -> CallToolResult:
+    """Frames worth a YouTube thumbnail: the sharpest, best-exposed frame of each scene.
+
+    Sampled twice a second; motion blur, soft focus, transitions and black frames score
+    low. `candidates` lists scene, seconds and score (0-1), best first; look at them and
+    pick. grab_frames(path, at_seconds=[...], width=1920) gives a chosen one full size.
+    Long files return `status: "running"`; call again with the same arguments.
+    """
+    info = analyzers.probe_media(path)
+    if not info.video_codec:
+        raise ValueError(f"{Path(path).name} has no video stream.")
+    job = _scenes_job(path, threshold, wait_seconds, refresh=refresh)
+    if job["status"] == "running":
+        return _content(_job_running(job, "detecting scenes", "thumbnail_candidates"))
+    cuts = job["result"]
+    scored = _thumbs_job(path, wait_seconds, refresh=refresh)
+    if scored["status"] == "running":
+        return _content(_job_running(scored, "measuring frames", "thumbnail_candidates"))
+    starts = [0.0] + [c.pts_seconds for c in cuts if 0.0 < c.pts_seconds < info.duration_seconds]
+    ends = starts[1:] + [info.duration_seconds]
+    picks = thumbs.rank(scored["result"], starts, ends, count)
+    if not picks:
+        raise ValueError(f"No frame of {Path(path).name} has visible detail (black or a flat colour?).")
+    with tempfile.TemporaryDirectory(prefix="resolve-pilot-thumbs-") as tmp:
+        frames, dropped, folder = frame_grab.extract_frames(path, [p["seconds"] for p in picks], width,
+                                                            len(picks), tmp)
+        header = {"ok": True, "path": str(Path(path).expanduser().resolve()), "layout": layout,
+                  "scene_count": len(starts), "candidates": [picks[f.index] for f in frames],
+                  "dropped": dropped}
+        labels = [f"#{n + 1} scene {picks[f.index]['scene']} at {f.pts_seconds:.2f}s "
+                  f"(score {picks[f.index]['score']:.2f})" for n, f in enumerate(frames)]
+        return _frames_result(header, frames, labels, layout, folder, keep_files, "thumbnail_candidates")
+
+
 QualityKind = Literal["silence", "black", "freeze", "loud", "quiet"]
 
 
@@ -1750,6 +1805,76 @@ OutPath = Annotated[str | None, Field(description=(
     "Where to write. Omit for a default next to the source, numbered so it never replaces "
     "an existing file."))]
 Overwrite = Annotated[bool, Field(description="Replace out_path if it already exists.")]
+
+
+_MIXES: dict[str, dict[str, Any]] = {}   # finished mix_audio jobs, so a repeated call is not a new file
+
+
+@tool(WRITE_FILES, title="Mix audio")
+def mix_audio(
+    path: Annotated[str, Field(description="The video or audio with the speech.")],
+    music_path: Annotated[str | None, Field(description="A song to put under it (looped if short).")] = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    target_lufs: Annotated[float, Field(ge=-30, le=-5, description="-14 YouTube / Spotify, -16 podcasts.")] = -14.0,
+    music_level_db: Annotated[float, Field(ge=-40, le=0, description="Music loudness against the speech.")] = -10.0,
+    ducking: Annotated[Literal["off", "light", "normal", "strong"], Field(description=(
+        "How far the music goes down while someone speaks."))] = "normal",
+    with_video: Annotated[bool, Field(description=(
+        "Write the video with the new sound (picture copied, not re-encoded) instead of a WAV."))] = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Finished sound: speech evened out to a loudness target, music ducked under it.
+
+    Two-pass loudness (EBU R128, true peak -1 dB), so `loudness_lufs` is the target.
+    Writes a new 48 kHz WAV (or, with_video, the video with this sound) and never touches
+    the sources. Import it in Resolve with import_media. Long files return
+    `status: "running"`; call again with the same arguments.
+    """
+    src = Path(path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(path)
+    info = analyzers.probe_media(str(src))
+    if not info.audio_codec:
+        raise ValueError(f"{src.name} has no audio stream.")
+    if with_video and not info.video_codec:
+        raise ValueError(f"{src.name} has no video stream; leave with_video false.")
+    song = Path(music_path).expanduser().resolve() if music_path else None
+    if song is not None and not song.is_file():
+        raise FileNotFoundError(music_path)
+    key = "mix-" + hashlib.sha1(json.dumps(
+        [str(src), str(song), out_path, target_lufs, music_level_db, ducking, with_video]).encode()).hexdigest()[:14]
+    done = _MIXES.get(key)
+    if done is not None and Path(done["path"]).is_file() and not _jobs.is_running(key):
+        return {"status": "done", **done}
+    if not _jobs.is_running(key):
+        suffix = src.suffix if with_video else ".wav"
+        if out_path:
+            target, reserved = _explicit_output(out_path, overwrite), False
+        else:
+            target, reserved = _default_output(str(src), f"{src.stem} mix", suffix), True
+        if target.resolve() in {src, song}:
+            if reserved:
+                target.unlink(missing_ok=True)
+            raise ValueError("out_path is one of the sources; mix_audio never writes over them.")
+    else:
+        target, reserved = Path(), False   # the running job already has its file
+
+    def work(_report):
+        try:
+            result = audio_mix.mix(src, target, song, target_lufs, music_level_db, ducking, with_video)
+        except BaseException:
+            if reserved:
+                target.unlink(missing_ok=True)
+            raise
+        result["next_step"] = f"import_media(paths=[{result['path']!r}]) puts it in Resolve's media pool."
+        _MIXES[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, "mixing", "mix_audio")
+    return {"status": "done", **job["result"]}
 
 
 def _hdr_sources(plan: roughcut.RoughCutPlan) -> dict[str, int]:
