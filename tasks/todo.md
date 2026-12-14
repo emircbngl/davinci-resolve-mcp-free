@@ -878,3 +878,20 @@ Console check and PyPI; and more). Plan approved as written in plan mode.
   real clip -16.1 -> -14.3 LUFS, true peak -1.0, `normalization: dynamic` (one gain would
   have passed the peak limit) -- why that field exists.
 - Schema guard 50k -> 55k for three new tools (52 tools were 48.9k).
+
+# Next — queued by Emir (2026-12-14)
+
+Emir: "yapılacakların sırasına resolve içinde animasyon üretmeyi ekler misin? bir de
+dışarda üretip içeri eklemeyi."
+
+- [ ] Animation made inside Resolve: keyframed moves on clips (zoom/pan/opacity over time)
+  and animated titles, through what Free's Lua API and Fusion allow; read back and shown
+  with timeline_frames.
+- [ ] Animation made outside and brought in: render it with ffmpeg (or another local tool)
+  as a file with alpha (e.g. ProRes 4444 / PNG sequence), import_media, place it on a track
+  above the edit at the right time.
+- [ ] Console channel, from this round's Spanish check: with Resolve at the Project
+  Manager (no project open), manage_projects said "Resolve's windows kept changing" instead
+  of "open a project first"; 21.2 Free in Spanish shows Área de trabajo > Consola de
+  comandos / Secuencias de comandos, same as 20.3.2. The Console's own window title in
+  Spanish is still unread (needs a project open).
