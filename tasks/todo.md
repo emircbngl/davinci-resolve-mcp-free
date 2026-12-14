@@ -884,12 +884,12 @@ Console check and PyPI; and more). Plan approved as written in plan mode.
 Emir: "yapılacakların sırasına resolve içinde animasyon üretmeyi ekler misin? bir de
 dışarda üretip içeri eklemeyi."
 
-- [ ] Animation made inside Resolve: keyframed moves on clips (zoom/pan/opacity over time)
-  and animated titles, through what Free's Lua API and Fusion allow; read back and shown
-  with timeline_frames.
-- [ ] Animation made outside and brought in: render it with ffmpeg (or another local tool)
-  as a file with alpha (e.g. ProRes 4444 / PNG sequence), import_media, place it on a track
-  above the edit at the right time.
+- [x] Animation made inside Resolve: add_title(animation=...) and keyframe_fusion (Text+
+  keys render in Free); clip zoom / pan as animate_clip, rendered outside or Resolve's
+  Dynamic Zoom, because script-made Fusion keys on video clips do not render (Emir chose
+  "Both").
+- [x] Animation made outside and brought in: make_overlay (ProRes 4444 with alpha, placed
+  on a free track above the edit).
 - [x] Console channel, from this round's Spanish check: with Resolve at the Project
   Manager (no project open), manage_projects said "Resolve's windows kept changing" instead
   of "open a project first" (fixed in c4e420f; window title measured in English too); 21.2 Free in Spanish shows Área de trabajo > Consola de
@@ -929,3 +929,16 @@ ffmpeg testsrc2; delete them when the animation work is done.
 - GetLeftOffset counts timeline frames, also for a 30 fps source on a 24 fps timeline (the
   first frame matched the source at 2.0 s with GetLeftOffset 48). Resolve shows iPhone
   clips tagged -180 / -90 upright, as ffmpeg does, so a rendered move lines up with them.
+
+## Review: 0.6.0 (2026-12-14)
+
+- New tools: make_overlay, animate_clip, keyframe_fusion (58 in all); add_title gained
+  animation. Schema guard raised 55k -> 62k for them.
+- Every new test was shown red without the code it guards (overlays 5, add_title 4,
+  clip_move 6, keyframe_fusion 5); two guards that no test could turn red were dropped or
+  given a test (the colour-tag flags: tags ride along with the frames; ease_in_out).
+- Live on 21.2.0 Free through the Console, seen with timeline_frames: a Turkish lower third
+  with alpha on a 4K timeline; slide_up / pop / typewriter titles; a push in on an iPhone
+  HLG clip tagged -180; Dynamic Zoom; Size and Center keys on a Text+.
+- The scratch timelines and pool items of the measurements were deleted afterwards; the
+  project is back to its 6 timelines and 20 pool items.

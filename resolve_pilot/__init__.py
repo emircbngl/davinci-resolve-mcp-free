@@ -5,4 +5,4 @@ Works with both Free and Studio editions:
 - Studio: All of the above plus Python scripting API
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

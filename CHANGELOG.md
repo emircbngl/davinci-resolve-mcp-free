@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0
+
+Motion: animation made inside Resolve, and made outside it and laid over the edit. Everything below was run on Resolve 21.2.0 Free through the Console window and looked at frame by frame.
+
+### Added
+- `add_title(animation=...)`: titles that come in with `fade`, `slide_up`, `pop` (grows with a little overshoot) or `typewriter` (letter by letter), and leave with a fade. `animation_seconds` sets the length; `animation.keys` are the keys Resolve stored. A title longer than one Text+ gets the way in on its first piece and the fade out on its last.
+- `make_overlay`: an animated lower third, counter, progress bar or popping title as a ProRes 4444 .mov with alpha, drawn with Pillow (now a dependency) because many ffmpeg builds lack drawtext. With `place` it takes the timeline's size and fps and lands on a free track above the edit.
+- `animate_clip`: a zoom or pan over a clip. `mode="render"` draws it with ffmpeg from the clip's own source range, fitted as Resolve fits it (10-bit, HLG / PQ tags kept, sideways-tagged phone clips upright), and lays it over the clip, which stays underneath. `mode="dynamic_zoom"` switches Resolve's own Dynamic Zoom on or off.
+- `keyframe_fusion`: keys on any number or point input of a Fusion tool in a title or Fusion clip on the timeline (Size, Center, Opacity1, Write On...), eased or linear, read back with `mismatched`; `clear` removes them.
+- The `resolve-animation` workflow guide, and a Motion paragraph in the server instructions.
+
+### Measured, and built around
+- Fusion keys made by script on a video clip read back but never render in Resolve Free (AddFusionComp, CreateFusionClip, or edited on the Fusion page). Hence `animate_clip` renders outside, and `keyframe_fusion` refuses video clips.
+- `AddModifier` also keys the comp's current time; keys are written with `BezierSpline()` / `XYPath()` and `SetKeyFrames(keys, true)`.
+- Dynamic Zoom's ease is stored but does not change the picture, so only on / off is offered.
+- `GetLeftOffset` counts timeline frames, also for a 30 fps source on a 24 fps timeline.
+
+### Fixed
+- With Resolve at its Project Manager, the Console channel now says to open a project first, instead of "Resolve's windows kept changing" (Spanish) or "could not be opened". The window's title was measured in English and Spanish.
+- The Spanish Console on 21.2.0 Free was measured: untitled, as in English, so it is found the same way.
+
 ## 0.5.0
 
 Finishing a video for YouTube, and Windows taken seriously. `mix_audio` takes up the idea of #6 (arewehuman).
