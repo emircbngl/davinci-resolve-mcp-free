@@ -701,6 +701,155 @@ return {{ok = true, timeline = timeline:GetName(), fps = fps, track = track, ind
 """
 
 
+FUSION_EASINGS = ("linear", "ease_in_out")
+
+
+def snippet_keyframe_fusion(track: int, index: int, input_name: str,
+                            keys: list[tuple[float, Any]] | None = None, tool: str | None = None,
+                            easing: str = "ease_in_out", clear: bool = False) -> str:
+    """Keyframe one input of a Fusion tool in a title / Fusion clip on the timeline, and read
+    the keys back. Numbers and points ([x, y]) only.
+
+    Measured on 21.2.0 Free: keys on a Text+ title's comp reach the picture; on a video
+    clip's comp they read back but never render, so video clips are refused. add_title's
+    titles are compound clips, whose Text+ the API cannot reach (use add_title's
+    animation). Keys are written with comp:BezierSpline() / comp:XYPath() and
+    SetKeyFrames(keys, true) (AddModifier also keys the comp's current time); handles
+    are relative {dt, dvalue}. `tool.Input = nil` removes the animation (clear), leaving
+    the value at the comp's current time.
+    """
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    if not input_name:
+        raise ValueError("input must not be empty")
+    if easing not in FUSION_EASINGS:
+        raise ValueError(f"easing must be one of {', '.join(FUSION_EASINGS)}")
+    rows: list[list[Any]] = []
+    if not clear:
+        if not keys:
+            raise ValueError("keys must not be empty (or pass clear)")
+        for sec, val in keys:
+            if not (math.isfinite(float(sec)) and float(sec) >= 0):
+                raise ValueError("key seconds must be >= 0")
+            if isinstance(val, (list, tuple)):
+                if len(val) != 2 or not all(math.isfinite(float(v)) for v in val):
+                    raise ValueError("a point value is [x, y]")
+                val = [float(val[0]), float(val[1])]
+            elif not math.isfinite(float(val)):
+                raise ValueError("a key value is a number or [x, y]")
+            else:
+                val = float(val)
+            rows.append([float(sec), val])
+    return f"""-- resolve-pilot: keyframe_fusion
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}local track, index, input, want_tool = {int(track)}, {int(index)}, {to_lua(input_name)}, {to_lua(tool)}
+local rows, ease, clear = {to_lua(rows)}, {to_lua(easing == "ease_in_out")}, {to_lua(bool(clear))}
+local items = clip_items(timeline, "video", track)
+local it = items[index + 1]
+if not it then
+  return {{ok = false, error = "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. ")"}}
+end
+local mpi = it:GetMediaPoolItem()
+local path = mpi and mpi:GetClipProperty("File Path")
+if path and path ~= "" then
+  return {{ok = false, error = "'" .. it:GetName() .. "' is a video clip: Resolve Free does not render Fusion keys "
+    .. "made by script on video clips. animate_clip moves a clip; keyframe_fusion is for titles and Fusion clips."}}
+end
+local comp = it:GetFusionCompByIndex(1)
+if not comp then
+  return {{ok = false, error = "'" .. it:GetName() .. "' has no Fusion composition the API can reach (add_title's "
+    .. "titles are compound clips: give add_title an animation instead)."}}
+end
+local tools, tool = {{}}, nil
+local modifier = {{BezierSpline = true, XYPath = true, PolyPath = true}}
+for _, t in pairs(comp:GetToolList(false) or {{}}) do
+  if not modifier[t.ID] then tools[#tools + 1] = t.Name .. " (" .. t.ID .. ")" end
+  if (want_tool and t.Name == want_tool) or (not want_tool and not tool and t.ID == "TextPlus") then tool = t end
+end
+table.sort(tools)
+if not tool then
+  return {{ok = false, error = want_tool and ("no tool '" .. want_tool .. "' in the composition")
+    or "no Text+ in the composition; name the tool", tools = tools}}
+end
+local found, names, similar = nil, {{}}, {{}}
+for _, inp in pairs(tool:GetInputList() or {{}}) do
+  local a = inp:GetAttrs()
+  if a.INPS_ID == input then found = a end
+  if a.INPS_DataType == "Number" or a.INPS_DataType == "Point" then
+    names[#names + 1] = a.INPS_ID
+    if a.INPS_ID:lower():find(input:lower(), 1, true) then similar[#similar + 1] = a.INPS_ID end
+  end
+end
+table.sort(names); table.sort(similar)
+if not found then
+  return {{ok = false, error = tool.Name .. " has no input '" .. input .. "'", similar = similar, inputs = names}}
+end
+local dtype = found.INPS_DataType
+if dtype ~= "Number" and dtype ~= "Point" then
+  return {{ok = false, error = "'" .. input .. "' is a " .. tostring(dtype) .. " input; only Number and Point inputs take keys"}}
+end
+local base = {{ok = true, item = it:GetName(), tool = tool.Name, input = input, type = dtype}}
+if clear then
+  tool[input] = nil
+  base.cleared, base.value = true, tool:GetInput(input)
+  return base
+end
+local left, dur = it:GetLeftOffset() or 0, it:GetDuration()
+local frames = {{}}
+for i, r in ipairs(rows) do
+  local f = math.floor(r[1] * fps + 0.5)
+  if f >= dur then
+    return {{ok = false, error = "key at " .. r[1] .. " s is past the end of '" .. it:GetName() .. "' ("
+      .. (dur / fps) .. " s)"}}
+  end
+  if (dtype == "Point") ~= (type(r[2]) == "table") then
+    return {{ok = false, error = "'" .. input .. "' is a " .. dtype .. " input: give " .. (dtype == "Point" and "[x, y]" or "a number")
+      .. " values"}}
+  end
+  frames[#frames + 1] = {{f = left + f, v = r[2]}}
+end
+table.sort(frames, function(a, b) return a.f < b.f end)
+local function spline_keys(pick)
+  local t = {{}}
+  for i, k in ipairs(frames) do t[k.f] = {{pick(k.v)}} end
+  for i = 1, #frames - 1 do
+    local a, b = frames[i], frames[i + 1]
+    local span, dv = b.f - a.f, ease and 0 or (pick(b.v) - pick(a.v)) / 3
+    t[a.f].RH = {{span / 3, dv}}
+    t[b.f].LH = {{-span / 3, -dv}}
+  end
+  return t
+end
+local splines = {{}}
+if dtype == "Point" then
+  local p = comp:XYPath()
+  tool[input] = p
+  splines.x = p.X:GetConnectedOutput():GetTool()
+  splines.y = p.Y:GetConnectedOutput():GetTool()
+  splines.x:SetKeyFrames(spline_keys(function(v) return v[1] end), true)
+  splines.y:SetKeyFrames(spline_keys(function(v) return v[2] end), true)
+else
+  splines.v = comp:BezierSpline()
+  tool[input] = splines.v
+  splines.v:SetKeyFrames(spline_keys(function(v) return v end), true)
+end
+local got, mismatched = {{}}, {{}}
+local kx = (splines.x or splines.v):GetKeyFrames() or {{}}
+local ky = splines.y and (splines.y:GetKeyFrames() or {{}}) or nil
+for _, k in ipairs(frames) do
+  local vx = kx[k.f] and kx[k.f][1]
+  local value = ky and {{vx, ky[k.f] and ky[k.f][1]}} or vx
+  local want = k.v
+  local off = ky and (vx == nil or value[2] == nil or math.abs(vx - want[1]) > 1e-6 or math.abs(value[2] - want[2]) > 1e-6)
+    or (not ky and (vx == nil or math.abs(vx - want) > 1e-6))
+  local row = {{seconds = (k.f - left) / fps, value = value}}
+  got[#got + 1] = row
+  if off then mismatched[#mismatched + 1] = {{seconds = row.seconds, requested = want, actual = value}} end
+end
+base.keys, base.mismatched, base.ok = got, mismatched, #mismatched == 0
+return base
+"""
+
+
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
     """Where make_overlay's file goes: the current timeline's size and fps, and a video track
     above V1 that is free over [start, start + duration) (the given one, checked)."""

@@ -5,7 +5,7 @@
       "command": "/ABSOLUTE/PATH/TO/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
       "args": [],
       "env": {
-        // Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 57).
+        // Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 58).
         // "RESOLVE_PILOT_TOOLSET": "core"
       }
     }

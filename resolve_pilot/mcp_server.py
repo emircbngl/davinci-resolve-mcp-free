@@ -3103,6 +3103,46 @@ def make_overlay(
     return {"status": "done", **job["result"]}
 
 
+class FusionKey(BaseModel):
+    seconds: float = Field(ge=0, description="From the start of the title / Fusion clip.")
+    value: float | None = Field(None, description="For a number input (Size, Opacity1, Angle...).")
+    point: list[float] | None = Field(None, min_length=2, max_length=2, description=(
+        "For a point input such as Center: [x, y], 0-1, origin bottom-left."))
+
+
+@tool(EDIT_RESOLVE, title="Keyframe a Fusion input")
+def keyframe_fusion(
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
+    input: Annotated[str, Field(min_length=1, description=(
+        "Input ID, e.g. Size, Center, Opacity1, End (Text+ Write On), Angle. A wrong one is refused "
+        "with similar names and the tool's keyable inputs."))],
+    keys: Annotated[list[FusionKey] | None, Field(max_length=200, description=(
+        "The keys; omit with clear=true."))] = None,
+    track: Annotated[int, Field(ge=1, description="Video track (V1 = 1).")] = 1,
+    fusion_tool: Annotated[str | None, Field(description=(
+        "Tool name in the composition, e.g. Template or Transform1. Default: its Text+."))] = None,
+    easing: Literal["linear", "ease_in_out"] = "ease_in_out",
+    clear: Annotated[bool, Field(description="Remove the input's animation instead.")] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Animate any number or point input of a Fusion tool in a title or Fusion clip that sits
+    on the timeline (a Text+ added from the Effects library, a Fusion Composition), and
+    read the keys back: trust `ok` and `mismatched`, then look with timeline_frames.
+
+    Not for video clips (Resolve Free does not render script-made Fusion keys on them; use
+    animate_clip) nor add_title's titles (compound clips; use add_title's animation).
+    """
+    for k in keys or []:
+        if (k.value is None) == (k.point is None):
+            raise ValueError("each key needs exactly one of value (a number) or point ([x, y])")
+    return control.perform(
+        lua_lib.snippet_keyframe_fusion(track, index, input,
+                                        [(k.seconds, k.point if k.point is not None else k.value)
+                                         for k in keys or []], fusion_tool, easing, clear),
+        None, channel)
+
+
 _MOVES: dict[str, dict[str, Any]] = {}   # finished animate_clip renders
 
 
@@ -3657,6 +3697,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "edit_markers": _LUA_ONLY,
     "export_chapters": _LUA_ONLY,
     "animate_clip": _LUA_ONLY,
+    "keyframe_fusion": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],

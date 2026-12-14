@@ -591,6 +591,17 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
     Font = "Open Sans", Style = "Semibold" } }
   function tool:SetInput(k, v) self.inputs[k] = v; return true end
   function tool:GetInput(k) return self.inputs[k] end
+  tool.Name, tool.ID = "Template", "TextPlus"
+  -- A few of Text+'s 309 inputs, with the data types Resolve reports (21.2.0 Free).
+  local input_types = { Size = "Number", Opacity1 = "Number", End = "Number", Center = "Point",
+    StyledText = "Text", Font = "Text" }
+  function tool:GetInputList()
+    local list = {}
+    for id, kind in pairs(input_types) do
+      list[#list + 1] = { GetAttrs = function() return { INPS_ID = id, INPS_DataType = kind } end }
+    end
+    return list
+  end
   -- Splines as measured on 21.2.0 Free: SetKeyFrames(keys, true) replaces the keys with
   -- exactly these; GetKeyFrames returns {[frame] = {value, RH = .., LH = ..}}.
   local function spline()
@@ -608,6 +619,9 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
   end
   local comp = { FindTool = function(_, n) if n == "Template" then return tool end end,
     FindToolByID = function() return nil end, tool = tool }
+  local media_out = { Name = "MediaOut1", ID = "MediaOut" }
+  -- the animation splines are tools too (named after their input), as in Resolve
+  function comp:GetToolList() return { tool, media_out, { Name = "TemplateSize", ID = "BezierSpline" } } end
   function comp:BezierSpline() return spline() end
   function comp:XYPath() return { ID = "XYPath", X = connected(spline()), Y = connected(spline()) } end
   local title = Item.new(name, at, len)
