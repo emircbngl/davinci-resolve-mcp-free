@@ -580,6 +580,41 @@ return finish(res)
 """
 
 
+def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
+    """Where make_overlay's file goes: the current timeline's size and fps, and a video track
+    above V1 that is free over [start, start + duration) (the given one, checked)."""
+    if not (math.isfinite(start_seconds) and start_seconds >= 0):
+        raise ValueError("start_seconds must be >= 0")
+    if not (math.isfinite(duration_seconds) and duration_seconds > 0):
+        raise ValueError("duration_seconds must be > 0")
+    if track is not None and int(track) < 2:
+        raise ValueError("track must be 2 or higher; V1 holds the edit")
+    return f"""-- resolve-pilot: overlay_target
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}local start_s, dur_s, want = {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}, {to_lua(int(track) if track else None)}
+local rec = timeline:GetStartFrame() + math.floor(start_s * fps + 0.5)
+local len = math.max(1, math.floor(dur_s * fps + 0.5))
+local count = timeline:GetTrackCount("video")
+local function free(t)
+  for _, it in ipairs(timeline:GetItemListInTrack("video", t) or {{}}) do
+    if it:GetStart() < rec + len and it:GetEnd() > rec then return false end
+  end
+  return true
+end
+local track = want
+if track then
+  if track <= count and not free(track) then
+    return {{ok = false, error = "V" .. track .. " already has a clip there; pick another track or time"}}
+  end
+else
+  for t = 2, count do if not track and free(t) then track = t end end
+  track = track or count + 1
+end
+local function setting(k) return tonumber(timeline:GetSetting(k)) or tonumber(project:GetSetting(k)) end
+return {{ok = true, timeline = timeline:GetName(), fps = fps, track = track,
+  width = setting("timelineResolutionWidth"), height = setting("timelineResolutionHeight")}}
+"""
+
+
 CHECKPOINT_MARK = " · checkpoint "
 
 

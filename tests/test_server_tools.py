@@ -42,7 +42,7 @@ EXPECTED_TOOLS = {
     # plan
     "plan_from_transcript", "plan_from_scenes", "create_plan", "get_plan", "edit_plan",
     # export
-    "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio",
+    "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio", "make_overlay",
     # resolve
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
@@ -57,7 +57,7 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 55
+    assert len(EXPECTED_TOOLS) == 56
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
@@ -346,5 +346,6 @@ def test_advertised_schemas_carry_no_generated_titles():
     # A parameter that is itself called "title" survives.
     assert "title" in listed["create_plan"]["inputSchema"]["properties"]
     # A guard against bloat (generated titles, long descriptions), not a fixed size: 52 tools
-    # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 55_000
+    # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k, 0.6.0's animation
+    # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 62_000

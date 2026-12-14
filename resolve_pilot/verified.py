@@ -129,6 +129,8 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "make_overlay": "place: the file imported onto a free track above V1, its alpha kept "
+                    "(seen with timeline_frames)",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "

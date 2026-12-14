@@ -27,6 +27,8 @@ dependencies = [
     "httpx>=0.27",
     "ffmpeg-python>=0.2.0",
     "opentimelineio>=0.17",
+    # make_overlay draws its frames (text included) itself: ffmpeg builds often lack drawtext.
+    "pillow>=10.1",
 ]
 
 [project.optional-dependencies]

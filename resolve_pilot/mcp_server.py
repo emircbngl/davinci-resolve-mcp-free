@@ -65,7 +65,7 @@ from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import captions, review, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store
-from resolve_pilot.exporters import audio_mix
+from resolve_pilot.exporters import audio_mix, overlays
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -2996,6 +2996,104 @@ def add_title(
         None, channel, timeout=45.0)
 
 
+class OverlayPlace(BaseModel):
+    start_seconds: float = Field(ge=0, description="Where it starts, from the timeline start.")
+    track: int | None = Field(None, ge=2, description="Video track; default the lowest free one above V1.")
+
+
+_OVERLAYS: dict[str, dict[str, Any]] = {}   # finished make_overlay jobs, so a repeat is not a new file
+
+
+@tool(WRITE_FILES, title="Make an animated overlay")
+def make_overlay(
+    kind: Annotated[Literal["lower_third", "counter", "progress_bar", "text_pop"], Field(description=(
+        "lower_third: name band sliding in from the left (text + subtitle). counter: a number "
+        "counting from start_value to end_value. progress_bar: a bar filling along the bottom. "
+        "text_pop: text growing in with a little overshoot."))],
+    text: Annotated[str, Field(description="lower_third / text_pop: the text.")] = "",
+    subtitle: Annotated[str, Field(description="lower_third: second, smaller line.")] = "",
+    duration_seconds: Annotated[float, Field(ge=0.2, le=600)] = 4.0,
+    start_value: float = 0.0,
+    end_value: float = 100.0,
+    decimals: Annotated[int, Field(ge=0, le=4)] = 0,
+    prefix: Annotated[str, Field(description="counter: before the number, e.g. '€'.")] = "",
+    suffix: Annotated[str, Field(description="counter: after the number, e.g. ' km'.")] = "",
+    color: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "Text [r, g, b], each 0-1. Default white."))] = None,
+    accent: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "lower_third strip / progress_bar fill [r, g, b]. Default orange."))] = None,
+    size: Annotated[float | None, Field(gt=0, le=1, description="Text (or bar) height as a fraction of the frame.")] = None,
+    position: Annotated[list[float] | None, Field(min_length=2, max_length=2, description=(
+        "[x, y] in 0-1, origin bottom-left, as in add_title."))] = None,
+    animation_seconds: Annotated[float, Field(ge=0, le=5, description="Length of the way in and out.")] = 0.5,
+    width: Annotated[int | None, Field(ge=16, le=7680)] = None,
+    height: Annotated[int | None, Field(ge=16, le=4320)] = None,
+    fps: Annotated[float | None, Field(ge=1, le=120)] = None,
+    font_path: Annotated[str | None, Field(description="A .ttf/.otf file; default a bold system font.")] = None,
+    place: Annotated[OverlayPlace | None, Field(description=(
+        "Also lay it on the current timeline here (live Resolve); size and fps then follow the timeline."))] = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """An animated graphic made outside Resolve: a ProRes 4444 .mov with alpha.
+
+    Size and fps default to the current timeline's with `place`, else 1920x1080 at 30.
+    With `place` it is also laid on a free track above the edit; check it with
+    timeline_frames. Without, import it yourself (append_clips with track and
+    record_seconds). Long ones return status='running'; call again with the same arguments.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("make_overlay needs ffmpeg on PATH.")
+    target_info: dict[str, Any] = {}
+    if place is not None:
+        target_info = control.perform(
+            lua_lib.snippet_overlay_target(place.start_seconds, duration_seconds, place.track), None, channel)
+        if not target_info.get("ok"):
+            return target_info   # failed, or manual (lua_code to paste): nothing rendered yet
+    spec = overlays.Spec(
+        kind=kind, width=width or int(target_info.get("width") or 1920),
+        height=height or int(target_info.get("height") or 1080), fps=fps or float(target_info.get("fps") or 30),
+        duration=duration_seconds, text=text, subtitle=subtitle, start_value=start_value, end_value=end_value,
+        decimals=decimals, prefix=prefix, suffix=suffix, color=tuple(color) if color else (1.0, 1.0, 1.0),
+        accent=tuple(accent) if accent else (0.95, 0.35, 0.2), size=size,
+        position=tuple(position) if position else None, animation_seconds=animation_seconds, font_path=font_path)
+    spec.check()
+    key = "overlay-" + hashlib.sha1(json.dumps(
+        [repr(spec), out_path, place.model_dump() if place else None, target_info.get("timeline")]).encode()).hexdigest()[:14]
+    done = _OVERLAYS.get(key)
+    if done is not None and Path(done["path"]).is_file() and not _jobs.is_running(key):
+        return {"status": "done", **done}
+    if not _jobs.is_running(key):
+        if out_path:
+            out, reserved = _explicit_output(out_path, overwrite), False
+        else:
+            out, reserved = _default_output(None, f"{kind} {text}"[:60], ".mov"), True
+    else:
+        out, reserved = Path(), False   # the running job already has its file
+
+    def work(_report):
+        result = _write_reserved(out, reserved, lambda p: overlays.render(spec, p, ffmpeg))
+        if place is not None:
+            result["placed"] = control.perform(lua_lib.snippet_append_clips([{
+                "path": result["path"], "in_seconds": 0.0, "duration_seconds": spec.frames / spec.fps,
+                "track": target_info["track"], "media": "video", "record_seconds": place.start_seconds}]),
+                None, channel, timeout=60.0)
+            result["next_step"] = "Look at it with timeline_frames over the overlay's time."
+        else:
+            result["next_step"] = ("Lay it over the edit with append_clips(clips=[{source: path, track: 2, "
+                                   "media: 'video', record_seconds: ...}]).")
+        _OVERLAYS[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, "drawing the overlay", "make_overlay")
+    return {"status": "done", **job["result"]}
+
+
 @tool(EDIT_RESOLVE, title="Checkpoints and project backup")
 def checkpoint(
     action: Annotated[Literal["save", "list", "restore", "export_project"], Field(description=(
@@ -3440,6 +3538,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "manage_timelines": _LUA_ONLY,
     "edit_markers": _LUA_ONLY,
     "export_chapters": _LUA_ONLY,
+    "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
     "send_keystroke": ["macos_ui"],
