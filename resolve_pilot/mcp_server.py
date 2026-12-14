@@ -103,6 +103,9 @@ disable; a 9:16 reframe) and set_tracks (add, rename, mute / hide, lock) read ev
 from Resolve; trust `ok` and `mismatched`, not the request. After a visual change, look at it \
 with timeline_frames. export_timeline writes FCPXML / EDL / AAF / OTIO / DRT for other NLEs \
 or as a backup (drt) before large edits.
+Motion: add_title(animation=...) for titles that fade / rise / pop / type on, make_overlay for \
+lower thirds, counters and progress bars with alpha, animate_clip for a zoom / pan over a clip, \
+keyframe_fusion for keys on a title's inputs. See get_workflow_guide('animation').
 
 Seeing: grab_frames (frames at given times), scene_frames (one frame per scene) and read_video \
 (speech next to the matching frames) return images you can look at; layout="grid" packs them \

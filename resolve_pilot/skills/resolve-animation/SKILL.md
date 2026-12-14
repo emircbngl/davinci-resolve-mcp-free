@@ -1,0 +1,50 @@
+---
+name: resolve-animation
+description: Add motion to an edit — titles that fade, rise, pop or type on, a slow zoom or pan across a clip, animated lower thirds, counters and progress bars, keyframes on a title's size or position. Use for "animate this title", "Ken Burns", "zoom in slowly", "add a lower third", "make the number count up".
+---
+
+# resolve-animation
+
+Motion made inside Resolve (titles, Fusion keyframes) and made outside it and laid over the edit (graphics with alpha, rendered zoom / pan moves). Every tool reads back what Resolve stored. Always look at the result with `timeline_frames` at the start, middle and end of the move.
+
+## When to use
+
+- "Animate the title", "make it type on", "let it pop in"
+- "Slowly zoom in on this shot", "Ken Burns on the photos", "pan across"
+- "Put a name strap / lower third on the speaker"
+- "Count up to 2,500 km", "show a progress bar"
+- "Make this title grow / move from here to there"
+
+## What works in Resolve Free (measured on 21.2.0)
+
+- Text+ keyframes reach the picture: `add_title(animation=...)` and `keyframe_fusion` use them.
+- Fusion keyframes made by script on a **video clip** read back but never render. So a clip's zoom / pan is either rendered outside (`animate_clip`, mode `render`) or Resolve's own Dynamic Zoom (mode `dynamic_zoom`, a fixed move).
+
+## Workflow
+
+1. **Animated title** — `add_title(text, start_seconds, duration_seconds, animation=...)`.
+   - `fade`, `slide_up` (rises 8 % of the frame into `position`), `pop` (grows to `size` with a little overshoot), `typewriter` (letter by letter; its length follows the text).
+   - It always leaves with a fade. `animation_seconds` sets both lengths (default 0.5 s); on a short title the way in and the way out share the length.
+   - `animation.keys` lists the keys Resolve stored, in seconds from the title's start.
+2. **Graphic made outside** — `make_overlay(kind=..., place={"start_seconds": t})`.
+   - `lower_third` (text + subtitle, slides in from the left), `counter` (`start_value` → `end_value`, `prefix`, `suffix`, `decimals`), `progress_bar`, `text_pop`.
+   - It is a ProRes 4444 .mov with alpha; with `place` its size and fps follow the timeline and it lands on a free track above V1. Without `place` you get the file only: `append_clips` with `track` and `record_seconds`.
+   - Text is drawn with a bold system font, Turkish and other Latin letters included; for CJK pass `font_path`.
+3. **Zoom / pan on a clip** — `animate_clip(index, track=1, zoom_from=1, zoom_to=1.3, center_from=[x, y], center_to=[x, y], easing="ease_in_out")`.
+   - `center` is the point of the picture kept mid-frame, origin bottom-left. The window never leaves the frame, so a centre near the edge is held back.
+   - It renders the clip's own source range (10-bit, HLG / PQ tags kept, sideways-tagged phone clips upright) and lays it on a free track over the clip. The clip stays underneath; undo with `remove_clips` on that track. Sound stays on the original clip.
+   - `warnings` names Inspector settings of the clip (zoom, position, crop, flip) that the file leaves out.
+   - `mode="dynamic_zoom"` switches Resolve's Dynamic Zoom on (`remove=true` switches it off): a fixed slow move from 1.25x out to the full frame. Its direction and ease cannot be set by script.
+4. **Keyframes on any title input** — `keyframe_fusion(index, input, keys=[{"seconds": 0, "value": 0.05}, {"seconds": 2, "value": 0.2}])`.
+   - For a Text+ added from Resolve's Effects library or a Fusion Composition sitting on the timeline. Point inputs such as `Center` take `point: [x, y]`.
+   - Useful inputs: `Size`, `Center`, `Opacity1`, `End` (Write On), `Angle`. A wrong name comes back with `similar` and the keyable `inputs`.
+   - Not for `add_title`'s titles (they are compound clips; give `add_title` an animation) and not for video clips.
+
+## Example
+
+User: *"Put a name strap on Ayşe at 0:12, zoom in slowly on the market shot, and let the title at the start type on."*
+
+1. `add_title("Kapadokya'da bir gün", start_seconds=0, duration_seconds=4, animation="typewriter")` → `animation.keys.End` from 0 to 1.
+2. `make_overlay(kind="lower_third", text="Ayşe Yılmaz", subtitle="Rehber", duration_seconds=5, place={"start_seconds": 12})` → placed on V2.
+3. `get_resolve_state(include_clips=true)` → the market shot is clip 7 on V1. `animate_clip(index=7, zoom_to=1.25, center_to=[0.6, 0.55])` → placed on V3 over it.
+4. `timeline_frames(positions=[{"seconds": 0.5}, {"seconds": 3}, {"seconds": 12.3}, {"seconds": 14}])` → look before telling the user it is done.
