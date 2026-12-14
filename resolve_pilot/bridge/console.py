@@ -95,7 +95,9 @@ class ConsoleStatus:
 # ── AppleScript ──────────────────────────────────────────────────────────────
 
 # The Console as Resolve names it: its menu item's title in each language of MENU_TITLES.
-# Only the English window title was read from a real Resolve; the others follow the menu.
+# On 21.2.0 Free the Console window has no title in English or in Spanish (measured
+# 2026-12-14: an untitled AXFloatingWindow either way), so _is_console_window finds it by
+# that; these names cover builds that do title it, and follow the menu item.
 _CONSOLE_TITLES = tuple(dict.fromkeys(
     path[-1] for path in applescript.menu_paths(["Workspace", "Console"])))
 

@@ -893,5 +893,8 @@ dışarda üretip içeri eklemeyi."
 - [ ] Console channel, from this round's Spanish check: with Resolve at the Project
   Manager (no project open), manage_projects said "Resolve's windows kept changing" instead
   of "open a project first"; 21.2 Free in Spanish shows Área de trabajo > Consola de
-  comandos / Secuencias de comandos, same as 20.3.2. The Console's own window title in
-  Spanish is still unread (needs a project open).
+  comandos / Secuencias de comandos, same as 20.3.2.
+- [x] Spanish Console on 21.2.0 Free, measured 2026-12-14 (language set in
+  config.user.xml, project reopened through AutoReloadPrevProj, both put back from a
+  copy afterwards): the Console window is untitled (AXFloatingWindow, two text areas),
+  as in English; the console channel ran Lua in 0.78 s with Claude left in front.
