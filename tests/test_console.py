@@ -557,6 +557,40 @@ def test_nothing_is_typed_blind(con, state, says):
     assert con.typed == []
 
 
+def test_the_project_manager_in_front_is_said_as_such(con, monkeypatch):
+    # Measured on 21.2.0 Free: with Resolve at its Project Manager there is no Console to open,
+    # and the error was "windows kept changing" (Spanish) or "could not be opened".
+    con.window = False
+    monkeypatch.setattr(console, "_project_manager_in_front", lambda: True)
+    with pytest.raises(console.ConsoleError, match="Project Manager.*Open a project there"):
+        console.exec_lua("return 1")
+    monkeypatch.setattr(console, "_project_manager_in_front", lambda: False)
+    with pytest.raises(console.ConsoleError, match="Console window could not be opened"):
+        console.exec_lua("return 1")
+    assert con.typed == []
+
+
+def test_the_project_manager_is_known_by_its_title(monkeypatch):
+    class Window:
+        def __init__(self, title):
+            self.title = title
+
+        def get(self, attribute):
+            return self.title if attribute == "AXTitle" else None
+
+    shown = {"window": Window("Organizador de proyectos")}
+    monkeypatch.setattr(console, "_resolve_pid", lambda: 4242)
+    monkeypatch.setattr(console.ax, "available", lambda: True)
+    monkeypatch.setattr(console.ax, "Element", Window)
+    monkeypatch.setattr(console.ax, "application",
+                        lambda pid: type("App", (), {"get": lambda self, a: shown["window"]})())
+    assert console._project_manager_in_front()
+    shown["window"] = Window("Project Manager")
+    assert console._project_manager_in_front()
+    shown["window"] = Window("resolve-pilot-21")
+    assert not console._project_manager_in_front()
+
+
 COUNT = "__rp_count = (__rp_count or 0) + 1 return __rp_count"
 
 

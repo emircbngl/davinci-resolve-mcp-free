@@ -1201,6 +1201,10 @@ _TYPE_ERRORS = {
                  "it open.",
     "NOFOCUS": "The Console's input did not take the keyboard focus, so Return was not pressed "
                "and nothing ran. " + MODAL_HINT,
+    "PROJECTMANAGER": "Resolve is showing its Project Manager, so there is no project window to "
+                      "open the Console on, and nothing was typed. Open a project there (double-click "
+                      "it), then try again: Resolve's scripting starts inside a project, so this server "
+                      "cannot open one from the Project Manager.",
     "UNSTEADY": "Resolve's windows kept changing while the Console was looked up, so nothing was "
                 "typed. Is another app taking the front, or Resolve opening or closing windows? "
                 "Try again.",
@@ -1260,10 +1264,28 @@ def _press(text: str, own_key: bool = False) -> bool:
             raise ConsoleError(_TYPE_ERRORS["NOTFRONT"] + " (Resolve did not react for 30 seconds.)") from None
         raise ConsoleError(f"Resolve's Console could not be typed into: {e}") from None
     if state != "SENT":
+        if state in ("UNSTEADY", "NOCONSOLE") and _project_manager_in_front():
+            raise ConsoleError(_TYPE_ERRORS["PROJECTMANAGER"])
         raise ConsoleError(_TYPE_ERRORS.get(state, f"Resolve's Console could not be typed into ({state})."))
     if _hide_window() and _window.server_opened():
         _quiet.park_window()
     return False
+
+
+# The Project Manager's window title, measured on 21.2.0 Free (macOS) in English and Spanish.
+_PROJECT_MANAGER_TITLES = ("Project Manager", "Organizador de proyectos")
+
+
+def _project_manager_in_front() -> bool:
+    """Resolve is showing its Project Manager: no project window, so no Console to open."""
+    pid = _resolve_pid()
+    if not pid or not ax.available():
+        return False
+    try:
+        window = ax.application(pid).get("AXFocusedWindow")
+        return isinstance(window, ax.Element) and (window.get("AXTitle") or "").strip() in _PROJECT_MANAGER_TITLES
+    except Exception:
+        return False
 
 
 def _send(rid: str, text: str, timeout: float, want_part: int = 1, ignore: str = "") -> _Reply:
