@@ -666,6 +666,41 @@ return finish(res)
 """
 
 
+# Inspector settings a rendered move does not carry over (the file starts from the source).
+_MOVE_PROPS = ("ZoomX", "ZoomY", "Pan", "Tilt", "RotationAngle", "FlipX", "FlipY", "CropLeft",
+               "CropRight", "CropTop", "CropBottom", "DynamicZoomEnabled")
+
+
+def snippet_clip_move(track: int, index: int, dynamic_zoom: bool | None = None) -> str:
+    """One video clip as animate_clip needs it: its source file and range, the timeline's
+    size and fps, and the Inspector settings a rendered move would leave out. With
+    dynamic_zoom, Resolve's own Dynamic Zoom is switched on or off first and read back
+    (its rectangles and its ease are not scriptable: DynamicZoomEase is stored, but the
+    picture moved alike for 0-3, measured on 21.2.0 Free)."""
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    return f"""-- resolve-pilot: clip_move
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}local track, index, dz = {int(track)}, {int(index)}, {to_lua(dynamic_zoom)}
+local items = clip_items(timeline, "video", track)
+local it = items[index + 1]
+if not it then
+  return {{ok = false, error = "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. ")"}}
+end
+if dz ~= nil then it:SetProperty("DynamicZoomEnabled", dz) end
+local mpi = it:GetMediaPoolItem()
+local props = {{}}
+for _, k in ipairs({to_lua(list(_MOVE_PROPS))}) do props[k] = it:GetProperty(k) end
+local function setting(k) return tonumber(timeline:GetSetting(k)) or tonumber(project:GetSetting(k)) end
+local tstart = timeline:GetStartFrame()
+return {{ok = true, timeline = timeline:GetName(), fps = fps, track = track, index = index,
+  width = setting("timelineResolutionWidth"), height = setting("timelineResolutionHeight"),
+  name = it:GetName(), start_seconds = (it:GetStart() - tstart) / fps,
+  duration_seconds = (it:GetEnd() - it:GetStart()) / fps, left_offset = it:GetLeftOffset(),
+  path = mpi and mpi:GetClipProperty("File Path") or nil,
+  source_fps = mpi and tonumber(mpi:GetClipProperty("FPS") or "") or nil, properties = props}}
+"""
+
+
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
     """Where make_overlay's file goes: the current timeline's size and fps, and a video track
     above V1 that is free over [start, start + duration) (the given one, checked)."""

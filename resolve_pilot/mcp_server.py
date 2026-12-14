@@ -65,7 +65,7 @@ from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import captions, review, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store
-from resolve_pilot.exporters import audio_mix, overlays
+from resolve_pilot.exporters import audio_mix, clip_move, overlays
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -3103,6 +3103,115 @@ def make_overlay(
     return {"status": "done", **job["result"]}
 
 
+_MOVES: dict[str, dict[str, Any]] = {}   # finished animate_clip renders
+
+
+@tool(EDIT_RESOLVE, title="Animate a clip (zoom / pan)")
+def animate_clip(
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
+    track: Annotated[int, Field(ge=1, description="Video track of the clip (V1 = 1).")] = 1,
+    mode: Annotated[Literal["render", "dynamic_zoom"], Field(description=(
+        "render: the move below, drawn with ffmpeg from the clip's source and laid over the clip "
+        "on a free track (the clip itself stays). dynamic_zoom: Resolve's own Dynamic Zoom on the "
+        "clip, a fixed slow move from 1.25x out to the full frame; zoom, center and easing do not "
+        "apply."))] = "render",
+    zoom_from: Annotated[float, Field(ge=1, le=8, description="1 = the clip as it sits in the frame.")] = 1.0,
+    zoom_to: Annotated[float, Field(ge=1, le=8)] = 1.3,
+    center_from: Annotated[list[float] | None, Field(min_length=2, max_length=2, description=(
+        "[x, y] 0-1, origin bottom-left: the point of the picture kept mid-frame. Default the middle."))] = None,
+    center_to: Annotated[list[float] | None, Field(min_length=2, max_length=2)] = None,
+    easing: Literal["linear", "ease_in", "ease_out", "ease_in_out"] = "ease_in_out",
+    remove: Annotated[bool, Field(description="dynamic_zoom: switch it off again.")] = False,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """A zoom or pan over a clip's length (Ken Burns, a slow push in, a move across).
+
+    Resolve Free does not apply Fusion moves made by script to video clips (measured on
+    21.2.0), so mode='render' draws the move outside: the clip's own source range, fitted
+    to the timeline frame as Resolve fits it, as ProRes 422 HQ (10-bit, HLG / PQ tags
+    kept), placed on a free track over the clip. Undo with remove_clips on that track.
+    The clip's Inspector zoom / position / crop are not in the file (`warnings` says so).
+    Check with timeline_frames. Long clips return status='running'; call again.
+    """
+    if mode == "dynamic_zoom":
+        got = control.perform(lua_lib.snippet_clip_move(track, index, not remove), None, channel)
+        if got.get("ok"):
+            got = {"ok": got["properties"].get("DynamicZoomEnabled") is (not remove), "channel": got.get("channel"),
+                   "clip": got["name"], "track": track, "index": index,
+                   "dynamic_zoom": got["properties"].get("DynamicZoomEnabled"),
+                   "next_step": "Look at the start and end of the clip with timeline_frames."}
+        return got
+    if remove:
+        raise ValueError("remove is for dynamic_zoom; a rendered move is removed with remove_clips.")
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not (ffmpeg and ffprobe):
+        raise RuntimeError("animate_clip(mode='render') needs ffmpeg and ffprobe on PATH.")
+    clip = control.perform(lua_lib.snippet_clip_move(track, index), None, channel)
+    if not clip.get("ok"):
+        return clip
+    if not clip.get("path") or not Path(clip["path"]).is_file():
+        return {"ok": False, "error": f"Clip {index} on V{track} has no source file this server can read "
+                                      f"({clip.get('path') or 'a title, generator or compound clip'})."}
+    fps = float(clip["fps"])
+    # GetLeftOffset counts timeline frames, also for a 30 fps source on a 24 fps
+    # timeline (measured on 21.2.0 Free against the source's own frames).
+    move = clip_move.Move(
+        source=clip["path"], in_seconds=float(clip["left_offset"] or 0) / fps,
+        duration=float(clip["duration_seconds"]), fps=fps, width=int(clip["width"]), height=int(clip["height"]),
+        zoom_from=zoom_from, zoom_to=zoom_to, center_from=tuple(center_from or (0.5, 0.5)),
+        center_to=tuple(center_to or (0.5, 0.5)), easing=easing)
+    move.check()
+    warnings = []
+    p = clip.get("properties") or {}
+    changed = [k for k, v in p.items() if k != "DynamicZoomEnabled" and v is not None
+               and v != (1 if k in ("ZoomX", "ZoomY") else 0)]   # False == 0 for the flips
+    if changed:
+        warnings.append("The clip's Inspector settings " + ", ".join(sorted(set(changed)))
+                        + " are not in the rendered move, which starts from the source.")
+    if p.get("DynamicZoomEnabled"):
+        warnings.append("The clip has Dynamic Zoom on; the rendered move covers it (the clip stays underneath).")
+    key = "move-" + hashlib.sha1(json.dumps(
+        [repr(move), out_path, clip["timeline"], track, index, clip["start_seconds"]]).encode()).hexdigest()[:14]
+    done = _MOVES.get(key)
+    if done is not None and Path(done["path"]).is_file() and not _jobs.is_running(key):
+        return {"status": "done", **done}
+    if not _jobs.is_running(key):
+        if out_path:
+            out, reserved = _explicit_output(out_path, overwrite), False
+        else:
+            out, reserved = _default_output(clip["path"], f"{Path(clip['path']).stem} move", ".mov"), True
+            if Path(out).resolve() == Path(clip["path"]).resolve():
+                raise ValueError("refusing to write over the source")
+    else:
+        out, reserved = Path(), False
+
+    def work(_report):
+        result = _write_reserved(out, reserved, lambda dest: clip_move.render(move, dest, ffmpeg, ffprobe))
+        target = control.perform(lua_lib.snippet_overlay_target(clip["start_seconds"], move.frames / fps),
+                                 None, channel)
+        if target.get("ok"):
+            result["placed"] = control.perform(lua_lib.snippet_append_clips([{
+                "path": result["path"], "in_seconds": 0.0, "duration_seconds": move.frames / fps,
+                "track": target["track"], "media": "video", "record_seconds": clip["start_seconds"]}]),
+                None, channel, timeout=60.0)
+        else:
+            result["placed"] = target
+        result.update(clip=clip["name"], track=track, index=index, warnings=warnings,
+                      next_step="Look at the start and end of the move with timeline_frames; undo it with "
+                                "remove_clips on the track it was placed on.")
+        _MOVES[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, "rendering the move", "animate_clip")
+    return {"status": "done", **job["result"]}
+
+
 @tool(EDIT_RESOLVE, title="Checkpoints and project backup")
 def checkpoint(
     action: Annotated[Literal["save", "list", "restore", "export_project"], Field(description=(
@@ -3547,6 +3656,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "manage_timelines": _LUA_ONLY,
     "edit_markers": _LUA_ONLY,
     "export_chapters": _LUA_ONLY,
+    "animate_clip": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],

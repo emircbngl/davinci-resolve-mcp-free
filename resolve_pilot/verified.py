@@ -63,6 +63,10 @@ LIVE: dict[str, LiveCheck] = {
                                  "five Turkish-named markers of one color: one 5 s after another and "
                                  "one 5 s before the end dropped and said; background run with "
                                  "Finder frontmost"),
+    "animate_clip": LiveCheck("21.2.0 Free", "macOS", "console",
+                              "render: a 1.0x to 1.6x push in on an iPhone HLG clip (tagged "
+                              "-180) laid on V2 over it, upright, HLG kept, from the clip's own "
+                              "range; dynamic_zoom on a test clip: 1.25x to full frame"),
     "make_overlay": LiveCheck("21.2.0 Free", "macOS", "console",
                               "a Turkish lower third placed at 1 s on a 3840x2160 24 fps "
                               "timeline: size and fps taken from it, V2 added, the band "

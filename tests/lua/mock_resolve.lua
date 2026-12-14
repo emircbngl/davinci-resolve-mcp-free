@@ -62,7 +62,7 @@ local function default_props()
     AnchorPointX = 0, AnchorPointY = 0, Pitch = 0, Yaw = 0, FlipX = false, FlipY = false,
     CropLeft = 0, CropRight = 0, CropTop = 0, CropBottom = 0, CropSoftness = 0, CropRetain = false,
     Distortion = 0, Opacity = 100, CompositeMode = 100, DynamicZoomEase = 200, RetimeProcess = 300,
-    MotionEstimation = 400, Scaling = 500, ResizeFilter = 600 }
+    MotionEstimation = 400, Scaling = 500, ResizeFilter = 600, DynamicZoomEnabled = false }
 end
 
 function Item.new(name, start, dur, path, mpi)

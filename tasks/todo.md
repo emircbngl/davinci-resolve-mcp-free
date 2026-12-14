@@ -921,3 +921,11 @@ ffmpeg testsrc2; delete them when the animation work is done.
   `DynamicZoomEase` (0 linear); the default move is 1.25x to 1.0x (zoom out). Its rectangles
   are not scriptable.
 - make_overlay with place: ProRes 4444 arrives with its alpha (see verified.py).
+- Text+ inputs measured for add_title's animation: Opacity1 (fade), Center through an XYPath
+  (its X / Y splines), Size, and End (Write On End) for a typewriter; Turkish letters write
+  on correctly. Spline handles are relative ({dt, dvalue}); Opacity1 clamps at 1.
+- Dynamic Zoom's DynamicZoomEase takes 0-3 and reads back, but the picture moved alike for
+  all four (stills at 0/25/50/75/100 %): only on / off is offered.
+- GetLeftOffset counts timeline frames, also for a 30 fps source on a 24 fps timeline (the
+  first frame matched the source at 2.0 s with GetLeftOffset 48). Resolve shows iPhone
+  clips tagged -180 / -90 upright, as ffmpeg does, so a rendered move lines up with them.
