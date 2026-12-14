@@ -591,8 +591,25 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
     Font = "Open Sans", Style = "Semibold" } }
   function tool:SetInput(k, v) self.inputs[k] = v; return true end
   function tool:GetInput(k) return self.inputs[k] end
+  -- Splines as measured on 21.2.0 Free: SetKeyFrames(keys, true) replaces the keys with
+  -- exactly these; GetKeyFrames returns {[frame] = {value, RH = .., LH = ..}}.
+  local function spline()
+    local s = { ID = "BezierSpline", keys = {} }
+    function s:SetKeyFrames(k, replace)
+      if replace then self.keys = {} end
+      for f, v in pairs(k) do self.keys[f] = { v[1], RH = v.RH, LH = v.LH } end
+      return true
+    end
+    function s:GetKeyFrames() return self.keys end
+    return s
+  end
+  local function connected(s)
+    return { GetConnectedOutput = function() return { GetTool = function() return s end } end }
+  end
   local comp = { FindTool = function(_, n) if n == "Template" then return tool end end,
-    FindToolByID = function() return nil end }
+    FindToolByID = function() return nil end, tool = tool }
+  function comp:BezierSpline() return spline() end
+  function comp:XYPath() return { ID = "XYPath", X = connected(spline()), Y = connected(spline()) } end
   local title = Item.new(name, at, len)
   title.comp, title.track_type, title.track_index = comp, "video", 1
   out[#out + 1] = title

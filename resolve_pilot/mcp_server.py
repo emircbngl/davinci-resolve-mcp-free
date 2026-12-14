@@ -2980,6 +2980,11 @@ def add_title(
     style: Annotated[str | None, Field(description=(
         "Style of that family, e.g. 'Medium' or 'W3'. Default: one the family has "
         "(Regular, Medium, ... in that order). An unknown style is refused with the family's styles."))] = None,
+    animation: Annotated[Literal["fade", "slide_up", "pop", "typewriter"] | None, Field(description=(
+        "How it comes in: fade, slide_up (rises into place), pop (grows with a little overshoot), "
+        "typewriter (letter by letter). It always leaves with a fade. Default: no animation."))] = None,
+    animation_seconds: Annotated[float | None, Field(ge=0.04, le=5, description=(
+        "Length of the way in and the fade out. Default 0.5 s; typewriter: by the text's length."))] = None,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Overlay a Text+ title on the current timeline without moving or cutting anything else.
@@ -2988,11 +2993,15 @@ def add_title(
     ripples the edit), so the title is built aside and placed on a free track above V1.
     It lands in the media pool's "Titles" bin as a compound clip the user can open to
     restyle. Check it with timeline_frames. Needs the bridge (or paste-able Lua).
+    With `animation`, `animation.keys` are the keyframes read back from Resolve.
     """
+    if animation_seconds is None:
+        animation_seconds = min(3.0, max(0.5, 0.06 * len(text))) if animation == "typewriter" else 0.5
     return control.perform(
         lua_lib.snippet_add_title(text, start_seconds, duration_seconds, track, size,
                                   tuple(position) if position else None,
-                                  tuple(color) if color else None, font, style),
+                                  tuple(color) if color else None, font, style,
+                                  animation, animation_seconds),
         None, channel, timeout=45.0)
 
 

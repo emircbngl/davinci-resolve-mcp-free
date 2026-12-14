@@ -113,7 +113,8 @@ LIVE_CONSOLE: dict[str, str] = {
     "set_clip_color": "two clips colored; the cross dissolve between them left uncolored",
     "set_clip_properties": "zoom and opacity, read back and seen in a frame",
     "set_tracks": "rename, add a video track",
-    "add_title": "Turkish letters, seen in a frame",
+    "add_title": "Turkish letters, seen in a frame; animation slide_up, pop and typewriter keyed "
+                 "in and faded out, seen frame by frame",
     "grade_clips": "saturation 0, measured on exported frames and seen",
     "edit_markers": "list, update, delete; background run with Finder frontmost",
     "add_quality_markers": "markers from a file's silent stretch",

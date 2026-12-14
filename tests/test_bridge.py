@@ -647,10 +647,48 @@ def test_add_title_overlays_without_touching_the_edit(live_bridge):
     assert mcp_server.add_title("İkinci", start_seconds=1, duration_seconds=2)["track"] == 3
 
 
+def test_add_title_animations_are_keyed_in_and_faded_out(live_bridge):
+    from resolve_pilot import mcp_server
+    fps = bridge.exec_lua("return rp.fps()").result
+
+    def keys(out, name):
+        return [(round(k["seconds"] * fps), round(k["value"], 4)) for k in out["animation"]["keys"][name]]
+
+    # 7 s is two Text+ pieces: the first carries the way in, the last the fade out.
+    out = mcp_server.add_title("Merhaba", start_seconds=0.5, duration_seconds=7, animation="fade")
+    last, a = round(7 * fps) - 1, round(0.5 * fps)
+    assert out["ok"] and out["animation"]["pieces_animated"] == 2
+    assert out["animation"]["in_seconds"] == out["animation"]["out_seconds"] == a / fps
+    assert keys(out, "Opacity1") == [(0, 0), (a, 1), (last - a, 1), (last, 0)]
+    # slide_up rises 8 % of the frame into the asked position.
+    out = mcp_server.add_title("Yukarı", start_seconds=0.5, duration_seconds=2, position=[0.5, 0.15],
+                               animation="slide_up")
+    assert keys(out, "Center.Y") == [(0, 0.07), (a, 0.15)]
+    assert keys(out, "Opacity1")[:2] == [(0, 0), (a, 1)]
+    # pop grows from nothing to the asked size.
+    out = mcp_server.add_title("Pop", start_seconds=3, duration_seconds=2, size=0.07, animation="pop")
+    assert keys(out, "Size") == [(0, 0), (a, 0.07)]
+    # typewriter writes on over a time that follows the text's length (0.06 s a letter).
+    out = mcp_server.add_title("Yazı makinesi", start_seconds=3, duration_seconds=3, animation="typewriter")
+    w = round(0.06 * len("Yazı makinesi") * fps)
+    assert keys(out, "End") == [(0, 0), (w, 1)] and keys(out, "Opacity1")[0] == (0, 1)
+    # Too short for the asked length: way in and fade out share it, never cross.
+    out = mcp_server.add_title("Kısa", start_seconds=6, duration_seconds=0.5, animation="fade",
+                               animation_seconds=2)
+    short_last = round(0.5 * fps) - 1
+    half = short_last // 2
+    assert keys(out, "Opacity1") == [(0, 0), (half, 1), (short_last - half, 1), (short_last, 0)]
+    # A middle piece is left alone; no animation, no keys.
+    out = mcp_server.add_title("Uzun", start_seconds=8, duration_seconds=12, animation="fade")
+    assert out["text_pieces"] == 3 and out["animation"]["pieces_animated"] == 2
+    assert "animation" not in mcp_server.add_title("Düz", start_seconds=0.5, duration_seconds=1)
+
+
 def test_add_title_rejects_v1_and_bad_values():
     for kwargs, msg in (({"track": 1}, "track must be 2"), ({"position": (2, 0)}, "position"),
                         ({"color": (1, 1)}, "color"), ({"size": 2}, "size"),
-                        ({"style": "Medium"}, "style needs font")):
+                        ({"style": "Medium"}, "style needs font"), ({"animation": "spin"}, "animation must be"),
+                        ({"animation": "fade", "animation_seconds": 9}, "animation_seconds")):
         with pytest.raises(ValueError, match=msg):
             lua.snippet_add_title("x", 0, 1, **kwargs)
 

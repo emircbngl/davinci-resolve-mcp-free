@@ -385,6 +385,10 @@ return {{ok = #cues > 0, timeline = timeline:GetName(), fps = fps, imported = im
 """
 
 
+# add_title's animations: the way in on the first piece, a fade out on the last.
+TITLE_ANIMATIONS = ("fade", "slide_up", "pop", "typewriter")
+
+
 @_snippet
 def snippet_add_title(
     text: str,
@@ -396,6 +400,8 @@ def snippet_add_title(
     color: tuple[float, float, float] | None = None,
     font: str | None = None,
     style: str | None = None,
+    animation: str | None = None,
+    animation_seconds: float = 0.5,
 ) -> str:
     """Overlay a Text+ title on the current timeline without touching other clips.
 
@@ -408,9 +414,20 @@ def snippet_add_title(
     Semibold", measured on 21.1.1 free). So font and style are checked against
     Fusion's FontManager first, and a style the family really has is picked when none
     is given.
+
+    `animation` keys the way in on the first Text+ piece and a fade out on the last (a
+    title longer than one Text+ is several pieces): fade, slide_up, pop (grows with an
+    overshoot) or typewriter (Text+ Write On). Keys are written with comp:BezierSpline()
+    and SetKeyFrames(keys, true): AddModifier also keys the comp's current time
+    (measured on 21.2.0 Free). Text+ keyframes reach the picture there; read back with
+    GetKeyFrames.
     """
     if not text:
         raise ValueError("text must not be empty")
+    if animation is not None and animation not in TITLE_ANIMATIONS:
+        raise ValueError(f"animation must be one of {', '.join(TITLE_ANIMATIONS)}")
+    if not (math.isfinite(animation_seconds) and 0.04 <= animation_seconds <= 5):
+        raise ValueError("animation_seconds must be 0.04-5")
     if not (math.isfinite(start_seconds) and start_seconds >= 0):
         raise ValueError("start_seconds must be >= 0")
     if not (math.isfinite(duration_seconds) and 0 < duration_seconds <= 600):
@@ -437,6 +454,7 @@ def snippet_add_title(
 {_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_TIMECODE_FN}local text, start_s, dur_s = {to_lua(text)}, {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}
 local want_track, inputs, center = {to_lua(int(track) if track else None)}, {to_lua(inputs)}, {to_lua(center)}
 local want_font, want_style = {to_lua(font)}, {to_lua(style)}
+local anim, anim_s = {to_lua(animation)}, {to_lua(float(animation_seconds))}
 -- check font + style against what Fusion can load before building anything
 local font_style, font_unchecked
 if want_font then
@@ -526,6 +544,74 @@ if #items == 0 then
   mp:DeleteTimelines({{scratch}})
   return finish({{ok = false, error = "Resolve did not insert a Text+ title (is the Fusion title available?)"}})
 end
+local anim_info
+if anim then
+  -- frames are title frames from 0; each piece gets the keys shifted to its own start
+  local last = need - 1
+  local a = math.max(1, math.min(math.floor(anim_s * sfps + 0.5), math.floor(last / 2)))
+  local first_tool = items[1]:GetFusionCompByIndex(1):FindTool("Template")
+  local size0 = tonumber(first_tool:GetInput("Size")) or 0.08
+  local c0 = first_tool:GetInput("Center")
+  local cx, cy = 0.5, 0.5
+  if type(c0) == "table" then cx, cy = c0[1] or 0.5, c0[2] or 0.5 end
+  local out_keys = {{{{last - a, 1}}, {{last, 0}}}}
+  local plan = {{}}  -- input -> list of {{frame, value, RH, LH}}
+  if anim == "fade" or anim == "slide_up" then
+    plan.Opacity1 = {{{{0, 0, {{a / 3, 1}}}}, {{a, 1}}, out_keys[1], out_keys[2]}}
+  elseif anim == "pop" then
+    plan.Opacity1 = {{{{0, 0}}, {{math.max(1, math.floor(a / 2)), 1}}, out_keys[1], out_keys[2]}}
+    plan.Size = {{{{0, 0, {{a / 3, 1.8 * size0}}}}, {{a, size0, nil, {{-a / 3, 0}}}}}}
+  else  -- typewriter
+    plan.Opacity1 = {{{{0, 1}}, out_keys[1], out_keys[2]}}
+    plan.End = {{{{0, 0}}, {{a, 1}}}}
+  end
+  if anim == "slide_up" then plan.CenterY = {{{{0, cy - 0.08, {{a / 3, 0.08}}}}, {{a, cy}}}} end
+  local read, animated = {{}}, 0
+  local offset = 0
+  for _, it in ipairs(items) do
+    local d = it:GetDuration()
+    if offset <= a or offset + d - 1 >= last - a then
+      animated = animated + 1
+      local comp = it:GetFusionCompByIndex(1)
+      local tool = comp:FindTool("Template") or comp:FindToolByID("TextPlus")
+      local splines = {{}}
+      for input, keys in pairs(plan) do
+        local t = {{}}
+        for _, k in ipairs(keys) do t[k[1] - offset] = {{k[2], RH = k[3], LH = k[4]}} end
+        local spline
+        if input == "CenterY" then
+          local path = comp:XYPath()
+          tool.Center = path
+          local xs = path.X:GetConnectedOutput():GetTool()
+          spline = path.Y:GetConnectedOutput():GetTool()
+          xs:SetKeyFrames({{[0] = {{cx}}}}, true)
+        else
+          spline = comp:BezierSpline()
+          tool[input] = spline
+        end
+        spline:SetKeyFrames(t, true)
+        splines[input == "CenterY" and "Center.Y" or input] = spline
+      end
+      for input, spline in pairs(splines) do
+        local rows = read[input] or {{}}
+        for f, k in pairs(spline:GetKeyFrames() or {{}}) do
+          local g = f + offset
+          if g >= 0 and g <= last then rows[g] = k[1] end
+        end
+        read[input] = rows
+      end
+    end
+    offset = offset + d
+  end
+  local keys = {{}}
+  for input, rows in pairs(read) do
+    local list = {{}}
+    for g, v in pairs(rows) do list[#list + 1] = {{seconds = g / sfps, value = v}} end
+    table.sort(list, function(x, y) return x.seconds < y.seconds end)
+    keys[input] = list
+  end
+  anim_info = {{kind = anim, in_seconds = a / sfps, out_seconds = a / sfps, pieces_animated = animated, keys = keys}}
+end
 local cc = scratch:CreateCompoundClip(items, {{name = name}})
 local cmpi = cc and cc:GetMediaPoolItem()
 project:SetCurrentTimeline(target)
@@ -569,7 +655,7 @@ if not placed then
 end
 local res = {{ok = true, timeline = target:GetName(), track = track, name = placed:GetName(),
   start_seconds = (placed:GetStart() - tstart) / fps, end_seconds = (placed:GetEnd() - tstart) / fps,
-  media_pool_item = cmpi:GetName(), text_pieces = #items, inputs = set_inputs}}
+  media_pool_item = cmpi:GetName(), text_pieces = #items, inputs = set_inputs, animation = anim_info}}
 if font_unchecked then
   -- the title is built, but the Semibold trap may still be open: say so
   res.warnings = {{"Fusion's FontManager could not be asked, so font '" .. want_font .. "' with style '"
