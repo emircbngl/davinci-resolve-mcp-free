@@ -150,7 +150,10 @@ def test_animate_clip_dynamic_zoom_on_and_off(live_bridge, no_studio):
     assert mcp_server.animate_clip(index=99, mode="dynamic_zoom")["ok"] is False
 
 
-def test_animate_clip_refuses_a_clip_without_a_readable_file(live_bridge, no_studio):
+def test_animate_clip_refuses_a_clip_without_a_readable_file(live_bridge, no_studio, monkeypatch):
+    # Said before asking for ffmpeg: a title or a missing file is not cured by installing it
+    # (and CI's macOS runner has no ffmpeg).
+    monkeypatch.setattr(mcp_server.shutil, "which", lambda name: None)
     out = mcp_server.animate_clip(index=0)   # the mock's clips point at files that are not there
     assert out["ok"] is False and "no source file" in out["error"]
     with pytest.raises(ValueError, match="remove_clips"):

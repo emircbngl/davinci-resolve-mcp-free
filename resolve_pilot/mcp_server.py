@@ -3190,15 +3190,15 @@ def animate_clip(
         return got
     if remove:
         raise ValueError("remove is for dynamic_zoom; a rendered move is removed with remove_clips.")
-    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    if not (ffmpeg and ffprobe):
-        raise RuntimeError("animate_clip(mode='render') needs ffmpeg and ffprobe on PATH.")
     clip = control.perform(lua_lib.snippet_clip_move(track, index), None, channel)
     if not clip.get("ok"):
         return clip
     if not clip.get("path") or not Path(clip["path"]).is_file():
         return {"ok": False, "error": f"Clip {index} on V{track} has no source file this server can read "
                                       f"({clip.get('path') or 'a title, generator or compound clip'})."}
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not (ffmpeg and ffprobe):
+        raise RuntimeError("animate_clip(mode='render') needs ffmpeg and ffprobe on PATH.")
     fps = float(clip["fps"])
     # GetLeftOffset counts timeline frames, also for a 30 fps source on a 24 fps
     # timeline (measured on 21.2.0 Free against the source's own frames).
