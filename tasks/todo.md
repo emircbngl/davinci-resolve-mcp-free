@@ -890,11 +890,34 @@ dışarda üretip içeri eklemeyi."
 - [ ] Animation made outside and brought in: render it with ffmpeg (or another local tool)
   as a file with alpha (e.g. ProRes 4444 / PNG sequence), import_media, place it on a track
   above the edit at the right time.
-- [ ] Console channel, from this round's Spanish check: with Resolve at the Project
+- [x] Console channel, from this round's Spanish check: with Resolve at the Project
   Manager (no project open), manage_projects said "Resolve's windows kept changing" instead
-  of "open a project first"; 21.2 Free in Spanish shows Área de trabajo > Consola de
+  of "open a project first" (fixed in c4e420f; window title measured in English too); 21.2 Free in Spanish shows Área de trabajo > Consola de
   comandos / Secuencias de comandos, same as 20.3.2.
 - [x] Spanish Console on 21.2.0 Free, measured 2026-12-14 (language set in
   config.user.xml, project reopened through AutoReloadPrevProj, both put back from a
   copy afterwards): the Console window is untitled (AXFloatingWindow, two text areas),
   as in English; the console channel ran Lua in 0.78 s with Claude left in front.
+
+## Animation: live measurements on 21.2.0 Free, console channel (2026-12-14)
+
+Scratch timelines "anim ölçüm", "anim ölçüm 2/3/4" in resolve-pilot-21, test clip made with
+ffmpeg testsrc2; delete them when the animation work is done.
+
+- Text+ keyframes work: `AddModifier("Size", "BezierSpline")` + `SetInput("Size", v, frame)`,
+  read back with the spline's `GetKeyFrames()`; timeline_frames shows the title growing.
+  A Transform added inside a Text+ comp (flip, move) renders too.
+- Trap: `AddModifier` also puts a key at the comp's current time (a key at 48 appeared with
+  the playhead 2 s into the clip). `comp:BezierSpline()` + `spline:SetKeyFrames(keys, true)`
+  writes exactly the keys given.
+- Video clips: Fusion edits made by script do NOT reach the picture. Tried: `AddFusionComp()`
+  on the clip, `CreateFusionClip({item})` (its comp appears only after the Fusion page was
+  visited), and editing `fusion.CurrentComp` while on the Fusion page. In each the comp holds
+  MediaIn -> Transform -> MediaOut with keys that read back, but timeline_frames and a real
+  H.264 render show the clip untouched (a flip did not show either).
+- Fusion's Loader in a Fusion Composition does not open movie files (length 0), so a
+  composition cannot stand in for the clip.
+- Edit page Dynamic Zoom works: `SetProperty("DynamicZoomEnabled", true)` and
+  `DynamicZoomEase` (0 linear); the default move is 1.25x to 1.0x (zoom out). Its rectangles
+  are not scriptable.
+- make_overlay with place: ProRes 4444 arrives with its alpha (see verified.py).

@@ -63,6 +63,10 @@ LIVE: dict[str, LiveCheck] = {
                                  "five Turkish-named markers of one color: one 5 s after another and "
                                  "one 5 s before the end dropped and said; background run with "
                                  "Finder frontmost"),
+    "make_overlay": LiveCheck("21.2.0 Free", "macOS", "console",
+                              "a Turkish lower third placed at 1 s on a 3840x2160 24 fps "
+                              "timeline: size and fps taken from it, V2 added, the band "
+                              "sliding in over the picture with its alpha kept, gone by 4.9 s"),
     "render_status": _r20("bridge"),
     "open_page": _r20("bridge", "all seven pages"),
     "timeline_frames": _r20("bridge", "playhead and page put back"),
@@ -129,8 +133,6 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
-    "make_overlay": "place: the file imported onto a free track above V1, its alpha kept "
-                    "(seen with timeline_frames)",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
