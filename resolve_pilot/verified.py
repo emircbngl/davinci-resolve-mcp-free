@@ -80,6 +80,10 @@ LIVE: dict[str, LiveCheck] = {
     "add_subtitles": _r20("bridge", "timelines starting at 0 and at 01:00:00:00; a plan's 176 "
                                     "captions, each within a frame of the file"),
     "add_title": _r20("bridge", "overlay above V1, the edit left alone"),
+    "insert_fusion_template": LiveCheck(
+        "21.2.1 Free", "macOS", "manual",
+        "generated Lua run in the Console: a title on V3 and a generator on V4, "
+        "60 frames each at 24 fps, native comps and pictures checked, occupied V3 refused"),
     "checkpoint": _r20("bridge", "save, list, restore, .drp backup"),
     "import_media": _r20("bridge", "bins, files already in the bin reused"),
     "append_clips": _r20("bridge", "new timeline, exact source ranges, 23.976 into 24, audio on "
@@ -141,7 +145,6 @@ LIVE_CONSOLE: dict[str, str] = {
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
-    "insert_fusion_template": "requires DecomposeInPlace (Resolve 21.2.1+)",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
