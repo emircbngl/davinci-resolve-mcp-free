@@ -47,7 +47,7 @@ EXPECTED_TOOLS = {
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
     # live timeline building
-    "import_media", "append_clips", "remove_clips",
+    "import_media", "append_clips", "remove_clips", "insert_fusion_template",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -57,7 +57,7 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 58
+    assert len(EXPECTED_TOOLS) == 59
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 

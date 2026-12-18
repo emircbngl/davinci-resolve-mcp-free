@@ -61,6 +61,20 @@ async def connect(home: Path):
             yield Agent(session), init
 
 
+def test_native_template_via_stdio(live_bridge, isolated_home):
+    async def session():
+        async with connect(isolated_home) as (agent, _):
+            args = dict(template_name="Text+", kind="title", start_seconds=1.5,
+                        duration_seconds=2, track=3, channel="bridge")
+            result = await agent.call("insert_fusion_template", **args)
+            assert result["ok"] and result["native"] and result["duration_frames"] == 48
+            # An occupied destination must not silently put a second copy elsewhere.
+            conflict = await agent.call("insert_fusion_template", **args)
+            assert not conflict["ok"] and "occupied" in conflict["error"]
+
+    asyncio.run(session())
+
+
 def test_agent_session_end_to_end(media, isolated_home, tmp_path):
     asyncio.run(_session(media, isolated_home, tmp_path))
 

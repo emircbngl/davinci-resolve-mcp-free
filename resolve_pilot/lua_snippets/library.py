@@ -385,6 +385,41 @@ return {{ok = #cues > 0, timeline = timeline:GetName(), fps = fps, imported = im
 """
 
 
+@_snippet
+def snippet_insert_fusion_template(
+    template_name: str,
+    kind: str,
+    start_seconds: float,
+    duration_seconds: float | None = None,
+    track: int | None = None,
+) -> str:
+    """Place an installed Fusion title or generator as a native item above V1.
+
+    The current edit is never the destination of Resolve's ripple insert. Build
+    one item on a temporary timeline, append its video at the requested frame,
+    then decompose just that nest and check the resulting timeline item.
+    """
+    if (not isinstance(template_name, str) or not template_name.strip()
+            or not template_name.isprintable()):
+        raise ValueError("template_name must be a non-empty Effects Library name")
+    if kind not in ("title", "generator"):
+        raise ValueError("kind must be title or generator")
+    if track is not None and (type(track) is not int or track < 2):
+        raise ValueError("track must be an integer above V1")
+    if (type(start_seconds) not in (float, int) or not math.isfinite(start_seconds)
+            or start_seconds < 0):
+        raise ValueError("start_seconds must be finite and non-negative")
+    if duration_seconds is not None and (type(duration_seconds) not in (float, int)
+                                         or not math.isfinite(duration_seconds)
+                                         or duration_seconds <= 0):
+        raise ValueError("duration_seconds must be finite and positive")
+    args = dict(name=template_name, kind=kind, start=start_seconds, duration=duration_seconds,
+                track=track)
+    script = Path(__file__).with_name("insert_fusion_template.lua").read_text(encoding="utf-8")
+    return ("-- resolve-pilot: insert_fusion_template\n" + _TIMELINE_PREAMBLE + _TIMELINE_FPS
+            + _CLIP_ITEMS + f"local args = {to_lua(args)}\n" + script)
+
+
 # add_title's animations: the way in on the first piece, a fade out on the last.
 TITLE_ANIMATIONS = ("fade", "slide_up", "pop", "typewriter")
 
