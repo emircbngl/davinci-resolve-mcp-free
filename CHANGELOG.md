@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `inspect_fusion` reads Fusion nodes, input IDs, upstream connections and key ranges on a timeline clip. Results are paged and control values are opt-in.
+
 ## 0.6.0
 
 Motion: animation made inside Resolve, and made outside it and laid over the edit. Everything below was run on Resolve 21.2.0 Free through the Console window and looked at frame by frame.

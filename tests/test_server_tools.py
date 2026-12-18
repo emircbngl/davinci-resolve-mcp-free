@@ -51,19 +51,20 @@ EXPECTED_TOOLS = {
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
-    "set_clip_properties", "set_tracks", "export_timeline",
+    "set_clip_properties", "set_tracks", "export_timeline", "inspect_fusion",
 }
 
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 58
+    assert len(EXPECTED_TOOLS) == 59
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
 def test_vision_tools_are_read_only_and_markers_are_not():
     ann = _annotations()
-    for name in ("grab_frames", "scene_frames", "read_video", "screenshot_resolve", "analyze_quality"):
+    for name in ("inspect_fusion", "grab_frames", "scene_frames", "read_video",
+                 "screenshot_resolve", "analyze_quality"):
         assert ann[name]["readOnlyHint"] is True, name
     assert ann["add_quality_markers"]["readOnlyHint"] is False
 
