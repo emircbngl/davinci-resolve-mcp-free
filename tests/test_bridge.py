@@ -142,6 +142,7 @@ def test_snippets_run_against_mock_resolve(live_bridge, tmp_path):
 
 
 _SNIPPET_SAMPLES = {
+    "inspect_fusion": {"index": 0},
     "add_markers": {"markers": [{"frame": 1}]},
     "batch_markers": {"frames": [1, 2]},
     "import_timeline": {"path": "/x.fcpxml"},
