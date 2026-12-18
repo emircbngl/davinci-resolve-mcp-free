@@ -242,10 +242,11 @@ TRAPS: tuple[Trap, ...] = (
         cause="The call always inserts on V1 at the playhead; locking or disabling V1 does not "
               "redirect it to another track.",
         handling="add_title builds the title on a scratch timeline, wraps it as a compound clip "
-                 "and appends it on a free track above V1, leaving the edit alone.",
+                 "and appends it on a free track above V1. For an installed template, "
+                 "insert_fusion_template decomposes a temporary nest on Resolve 21.2.1+.",
         source="measured",
         measured_on="Resolve 20.3 Free (macOS)",
-        tools=("add_title", "run_lua"),
+        tools=("add_title", "insert_fusion_template", "run_lua"),
         lua_methods=("InsertFusionTitleIntoTimeline",),
     ),
     Trap(

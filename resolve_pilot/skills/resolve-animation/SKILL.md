@@ -20,6 +20,10 @@ Motion made inside Resolve (titles, Fusion keyframes) and made outside it and la
 - Text+ keyframes reach the picture: `add_title(animation=...)` and `keyframe_fusion` use them.
 - Fusion keyframes made by script on a **video clip** read back but never render. So a clip's zoom / pan is either rendered outside (`animate_clip`, mode `render`) or Resolve's own Dynamic Zoom (mode `dynamic_zoom`, a fixed move).
 
+## Installed Fusion templates (Resolve 21.2.1+)
+
+Use `insert_fusion_template(template_name="Text+", kind="title", start_seconds=2, duration_seconds=3, track=3)` for a directly editable item. Use the exact installed name and `kind="generator"` for a Fusion generator. Both use the template defaults. Confirm `ok` and `native` before using the returned track and index. Inspect the first, middle and last frames for font or plugin problems. If placement is uncertain, inspect the target before retrying and keep any reported scratch timeline.
+
 ## Workflow
 
 1. **Animated title** — `add_title(text, start_seconds, duration_seconds, animation=...)`.

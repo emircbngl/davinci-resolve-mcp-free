@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `insert_fusion_template` places one installed Fusion title or generator on an upper video track as a native, editable item. Requires Resolve 21.2.1+ with `DecomposeInPlace`. Existing `add_title` calls keep their compound clip behavior.
+
 ## 0.6.0
 
 Motion: animation made inside Resolve, and made outside it and laid over the edit. Everything below was run on Resolve 21.2.0 Free through the Console window and looked at frame by frame.

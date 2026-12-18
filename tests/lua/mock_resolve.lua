@@ -70,6 +70,7 @@ function Item.new(name, start, dur, path, mpi)
     left = 0, props = default_props(), enabled = true }, Item)
 end
 function Item:GetName() return self.name end
+function Item:GetUniqueId() return tostring(self) end
 function Item:GetStart() return self.start end
 function Item:GetEnd() return self.start + self.dur end
 function Item:GetDuration() return self.dur end
@@ -80,6 +81,7 @@ function Item:SetLUT(node, path) self.lut = { node = node, path = path }; return
 function Item:GetTrackTypeAndIndex() return { self.track_type, self.track_index } end
 function Item:GetMediaPoolItem()
   if self.mpi then return self.mpi end
+  if self.comp then return nil end
   local item = self
   return { GetClipProperty = function(_, key)
     if key == "File Path" then return item.path end
@@ -138,6 +140,7 @@ function Timeline.new(name, clips)
   return tl
 end
 function Timeline:GetName() return self.name end
+function Timeline:GetUniqueId() return tostring(self) end
 function Timeline:GetStartFrame() return self.start end
 function Timeline:GetEndFrame()
   local last = self.start
@@ -564,12 +567,15 @@ local TITLE_SECONDS = 5
 
 local function playhead_frame(tl)
   local fps = tonumber(tl:GetSetting("timelineFrameRate")) or tonumber(project.settings.timelineFrameRate)
+  -- The mock uses a fixed start frame even when the scratch rate changes.
+  if tl.playhead == tl:GetStartTimecode() then return tl:GetStartFrame(), fps end
   local h, mi, s, ff = (tl.playhead or ""):match("^(%d+):(%d+):(%d+)[:;](%d+)$")
   if not h then return tl.start, fps end
   return ((h * 60 + mi) * 60 + s) * math.floor(fps + 0.5) + ff, fps
 end
 
 function Timeline:InsertFusionTitleIntoTimeline(name)
+  if name == mock.missing_template then return nil end
   local v1 = self.tracks.video[1]
   if not v1 or self:GetIsTrackLocked("video", 1) then return nil end
   local at, fps = playhead_frame(self)
@@ -632,7 +638,37 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
   for i, it in ipairs(out) do v1[i] = it end
   return title
 end
+function Timeline:InsertFusionGeneratorIntoTimeline(name)
+  local it = self:InsertFusionTitleIntoTimeline(name)
+  if it then it.generator = true end
+  return it
+end
 function Item:GetFusionCompByIndex(i) return i == 1 and self.comp or nil end
+function Item:GetFusionCompCount() return self.comp and 1 or 0 end
+function Item:SetEnd(frame)
+  if mock.reject_template_length or frame <= self.start then return false end
+  self.dur = frame - self.start
+  return true
+end
+
+-- The new item's identity changes when the temporary video nest is unpacked.
+function Item:DecomposeInPlace()
+  if not self.mpi or not self.mpi.source_timeline then return false end
+  if mock.fail_decompose then return false end
+  if mock.ignore_decompose then return true end
+  local source = self.mpi.source_timeline.tracks.video[1][1]
+  local track = project.current.tracks.video[self.track_index]
+  for i, it in ipairs(track) do
+    if it == self then
+      local copy = Item.new(source.name, self.start, source.dur)
+      copy.track_type, copy.track_index = self.track_type, self.track_index
+      copy.comp, copy.generator = source.comp, source.generator
+      track[i] = copy
+      return true
+    end
+  end
+  return false
+end
 
 -- Wraps items into one compound clip item (and media pool item) in place.
 function Timeline:CreateCompoundClip(items, opts)
@@ -695,7 +731,13 @@ function Timeline:DuplicateTimeline(name)
   return copy
 end
 function Timeline:GetMediaPoolItem()
-  self.pool_item = self.pool_item or setmetatable({ name = self.name, timeline = true }, Mpi)
+  if not self.pool_item then
+    self.pool_item = Mpi.new(self.name)
+    self.pool_item.timeline, self.pool_item.source_timeline = true, self
+    self.pool_item.path = ""
+  end
+  self.pool_item.fps = tonumber(self:GetSetting("timelineFrameRate")) or tonumber(project.settings.timelineFrameRate)
+  self.pool_item.frames = self:GetEndFrame() - self.start
   return self.pool_item
 end
 pm.SaveProject = function()
