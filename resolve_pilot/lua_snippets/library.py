@@ -169,6 +169,64 @@ local function clip_items(tl, kind, index)
 end
 """
 
+# A tool in the Fusion composition of a title or Fusion clip on the timeline: `target` is
+# {item, comp, tool}, or nil with a result that says what there is to choose from. Without a
+# tool name the first type list in `prefer` with exactly one match decides. Video clips are
+# refused: Resolve Free 21.2.0 stores script-made Fusion changes on them but never renders them.
+_FUSION_TARGET = """\
+local curve_types = {BezierSpline = true, XYPath = true, PolyPath = true}
+local function fusion_target(track, index, comp_index, want_tool, prefer)
+  local items = clip_items(timeline, "video", track)
+  local it = items[index + 1]
+  if not it then
+    return nil, {ok = false, error = "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. ")"}
+  end
+  local mpi = it:GetMediaPoolItem()
+  local path = mpi and mpi:GetClipProperty("File Path")
+  if path and path ~= "" then
+    return nil, {ok = false, error = "'" .. it:GetName() .. "' is a video clip: Resolve Free does not render "
+      .. "Fusion changes made by script on video clips. animate_clip moves a clip; this is for titles and Fusion clips."}
+  end
+  local count = it:GetFusionCompCount() or 0
+  if count == 0 then
+    return nil, {ok = false, error = "'" .. it:GetName() .. "' has no Fusion composition the API can reach "
+      .. "(add_title's titles are compound clips; insert_fusion_template places an editable one)."}
+  end
+  if (count > 1 and not comp_index) or (comp_index or 1) > count then
+    local names, list = it:GetFusionCompNameList() or {}, {}
+    for i = 1, count do list[i] = {comp_index = i, name = names[i]} end
+    return nil, {ok = false, error = "'" .. it:GetName() .. "' has " .. count .. " composition(s): choose comp_index",
+      compositions = list}
+  end
+  local comp = it:GetFusionCompByIndex(comp_index or 1)
+  if not comp then return nil, {ok = false, error = "Cannot open the composition of '" .. it:GetName() .. "'"} end
+  local tools, by_type, tool = {}, {}, nil
+  for key, t in pairs(comp:GetToolList(false) or {}) do
+    if key ~= "__flags" then
+      if not curve_types[t.ID] then tools[#tools + 1] = t.Name .. " (" .. t.ID .. ")" end
+      by_type[t.ID] = by_type[t.ID] or {}
+      table.insert(by_type[t.ID], t)
+      if want_tool and t.Name == want_tool then tool = t end
+    end
+  end
+  table.sort(tools)
+  if want_tool then
+    if tool then return {item = it, comp = comp, tool = tool} end
+    return nil, {ok = false, error = "no tool '" .. want_tool .. "' in the composition", tools = tools}
+  end
+  for _, types in ipairs(prefer) do
+    local found = {}
+    for _, id in ipairs(types) do
+      for _, t in ipairs(by_type[id] or {}) do found[#found + 1] = t end
+    end
+    if #found == 1 then return {item = it, comp = comp, tool = found[1]} end
+    if #found > 1 then break end
+  end
+  return nil, {ok = false, error = "name the tool with fusion_tool: the composition has no single one to pick",
+    tools = tools}
+end
+"""
+
 # Timeline fps as a number. Timeline:GetSetting returns "" when the timeline
 # follows the project settings, hence the fallback chain.
 _TIMELINE_FPS = (
@@ -739,9 +797,15 @@ return {{ok = true, timeline = timeline:GetName(), fps = fps, track = track, ind
 FUSION_EASINGS = ("linear", "ease_in_out")
 
 
+def _check_comp_index(comp_index: int | None) -> None:
+    if comp_index is not None and (type(comp_index) is not int or comp_index < 1):
+        raise ValueError("comp_index is 1 or higher")
+
+
 def snippet_keyframe_fusion(track: int, index: int, input_name: str,
                             keys: list[tuple[float, Any]] | None = None, tool: str | None = None,
-                            easing: str = "ease_in_out", clear: bool = False) -> str:
+                            easing: str = "ease_in_out", clear: bool = False,
+                            comp_index: int | None = None) -> str:
     """Keyframe one input of a Fusion tool in a title / Fusion clip on the timeline, and read
     the keys back. Numbers and points ([x, y]) only.
 
@@ -759,6 +823,7 @@ def snippet_keyframe_fusion(track: int, index: int, input_name: str,
         raise ValueError("input must not be empty")
     if easing not in FUSION_EASINGS:
         raise ValueError(f"easing must be one of {', '.join(FUSION_EASINGS)}")
+    _check_comp_index(comp_index)
     rows: list[list[Any]] = []
     if not clear:
         if not keys:
@@ -776,35 +841,11 @@ def snippet_keyframe_fusion(track: int, index: int, input_name: str,
                 val = float(val)
             rows.append([float(sec), val])
     return f"""-- resolve-pilot: keyframe_fusion
-{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}local track, index, input, want_tool = {int(track)}, {int(index)}, {to_lua(input_name)}, {to_lua(tool)}
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_CLIP_ITEMS}{_FUSION_TARGET}local input = {to_lua(input_name)}
 local rows, ease, clear = {to_lua(rows)}, {to_lua(easing == "ease_in_out")}, {to_lua(bool(clear))}
-local items = clip_items(timeline, "video", track)
-local it = items[index + 1]
-if not it then
-  return {{ok = false, error = "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. ")"}}
-end
-local mpi = it:GetMediaPoolItem()
-local path = mpi and mpi:GetClipProperty("File Path")
-if path and path ~= "" then
-  return {{ok = false, error = "'" .. it:GetName() .. "' is a video clip: Resolve Free does not render Fusion keys "
-    .. "made by script on video clips. animate_clip moves a clip; keyframe_fusion is for titles and Fusion clips."}}
-end
-local comp = it:GetFusionCompByIndex(1)
-if not comp then
-  return {{ok = false, error = "'" .. it:GetName() .. "' has no Fusion composition the API can reach (add_title's "
-    .. "titles are compound clips: give add_title an animation instead)."}}
-end
-local tools, tool = {{}}, nil
-local modifier = {{BezierSpline = true, XYPath = true, PolyPath = true}}
-for _, t in pairs(comp:GetToolList(false) or {{}}) do
-  if not modifier[t.ID] then tools[#tools + 1] = t.Name .. " (" .. t.ID .. ")" end
-  if (want_tool and t.Name == want_tool) or (not want_tool and not tool and t.ID == "TextPlus") then tool = t end
-end
-table.sort(tools)
-if not tool then
-  return {{ok = false, error = want_tool and ("no tool '" .. want_tool .. "' in the composition")
-    or "no Text+ in the composition; name the tool", tools = tools}}
-end
+local target, refused = fusion_target({int(track)}, {int(index)}, {to_lua(comp_index)}, {to_lua(tool)}, {{{{"TextPlus"}}}})
+if not target then return refused end
+local it, comp, tool = target.item, target.comp, target.tool
 local found, names, similar = nil, {{}}, {{}}
 for _, inp in pairs(tool:GetInputList() or {{}}) do
   local a = inp:GetAttrs()
@@ -1407,7 +1448,7 @@ def snippet_inspect_fusion(
     args = dict(index=index, track=track, comp_index=comp_index, fusion_tool=fusion_tool,
                 input=input, include_values=include_values, offset=offset, limit=limit)
     script = Path(__file__).with_name("inspect_fusion.lua").read_text(encoding="utf-8")
-    return ("-- resolve-pilot: inspect_fusion\n" + _TIMELINE_PREAMBLE + _CLIP_ITEMS
+    return ("-- resolve-pilot: inspect_fusion\n" + _TIMELINE_PREAMBLE + _TIMELINE_FPS + _CLIP_ITEMS
             + f"local args = {to_lua(args)}\n" + script)
 
 

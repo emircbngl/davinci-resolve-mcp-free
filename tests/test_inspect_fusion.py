@@ -147,6 +147,66 @@ def test_composition_choice_and_missing_clip(graph):
     assert not none["ok"] and none["comp_count"] == 0 and "compound" in none["error"]
 
 
+def test_key_times_also_in_seconds_from_the_clip_start(graph):
+    """The composition starts before a trimmed title; keyframe_fusion counts from the title."""
+    execute("mock.item.left = 24")
+    pin = inspect(fusion_tool="Title", input="Keys")["inputs"][0]
+    assert (pin["first_key"], pin["last_key"]) == (0, 12)
+    assert (pin["first_key_seconds"], pin["last_key_seconds"]) == (-1, -.5)
+    assert "first_key_seconds" not in inspect(fusion_tool="Title", input="Size")["inputs"][0]
+
+
+def test_curves_are_left_out_of_the_node_list(graph):
+    execute('mock.nodes.c1={Name="TitleSize",ID="BezierSpline"}; mock.nodes.c2={Name="Path1",ID="XYPath"}')
+    out = inspect()
+    assert out["total"] == 3 and "BezierSpline" not in json.dumps(out) and "XYPath" not in json.dumps(out)
+    assert inspect(fusion_tool="TitleSize")["reg_id"] == "BezierSpline"   # still there by name
+
+
+def test_only_getters_are_called(graph):
+    """Read-only for real: every method called on the timeline, clip, composition, node or
+    input is a getter, and no field of theirs is written."""
+    execute("""
+        mock.calls, mock.writes = {}, {}
+        local seen = {}
+        local function watch(obj)
+          if type(obj) ~= "table" then return obj end
+          if seen[obj] then return seen[obj] end
+          local proxy = setmetatable({}, {
+            __index = function(_, key)
+              local v = obj[key]
+              -- A method the mock lacks counts too: the host may well have it.
+              if type(v) == "function" or (v == nil and key ~= "Name" and key ~= "ID") then
+                mock.calls[#mock.calls + 1] = key
+              end
+              if type(v) ~= "function" then return v end
+              return function(_, ...)
+                local out = v(obj, ...)
+                if key == "GetFusionCompByIndex" or key == "GetConnectedOutput" or key == "GetTool" then
+                  return watch(out)
+                elseif key == "GetToolList" or key == "GetInputList" or key == "GetItemListInTrack" then
+                  local list = {}
+                  for k, x in pairs(out) do list[k] = type(x) == "table" and watch(x) or x end
+                  return list
+                end
+                return out
+              end
+            end,
+            __newindex = function(_, key) mock.writes[#mock.writes + 1] = key end,
+          })
+          seen[obj] = proxy
+          return proxy
+        end
+        local project = rp.project()
+        local timeline = watch(project:GetCurrentTimeline())
+        project.GetCurrentTimeline = function() return timeline end
+    """)
+    assert inspect()["ok"] and inspect(fusion_tool="Title", include_values=True)["ok"]
+    calls = execute("return mock.calls")
+    assert {"GetToolList", "GetInputList", "GetInput", "GetExpression"} <= set(calls)
+    assert [c for c in calls if not c.startswith("Get")] == [] and execute("return #mock.writes") == 0
+
+
 def test_reject_duplicate_nodes_or_inputs(graph):
     execute('mock.pins.duplicate=mock.pins[10]')
     assert not inspect(fusion_tool="Title", input="Input7")["ok"]

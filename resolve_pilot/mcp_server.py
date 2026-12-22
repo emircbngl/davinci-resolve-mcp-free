@@ -3174,6 +3174,7 @@ def keyframe_fusion(
         "Tool name in the composition, e.g. Template or Transform1. Default: its Text+."))] = None,
     easing: Literal["linear", "ease_in_out"] = "ease_in_out",
     clear: Annotated[bool, Field(description="Remove the input's animation instead.")] = False,
+    comp_index: Annotated[int | None, Field(ge=1, description="One-based if several.")] = None,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Animate any number or point input of a Fusion tool in a title or Fusion clip that sits
@@ -3189,7 +3190,7 @@ def keyframe_fusion(
     return control.perform(
         lua_lib.snippet_keyframe_fusion(track, index, input,
                                         [(k.seconds, k.point if k.point is not None else k.value)
-                                         for k in keys or []], fusion_tool, easing, clear),
+                                         for k in keys or []], fusion_tool, easing, clear, comp_index),
         None, channel)
 
 

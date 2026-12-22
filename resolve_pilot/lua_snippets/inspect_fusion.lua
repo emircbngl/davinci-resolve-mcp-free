@@ -48,6 +48,9 @@ local function describe(tool)
 end
 
 local priority = {GroupOperator = 1, MacroOperator = 1, TextPlus = 2}
+-- Every keyed input has a curve that Fusion lists as a node of its own. They only bury the
+-- nodes that matter, and the input itself reports its keys. Exact names still reach them.
+local curves = {BezierSpline = true, XYPath = true, PolyPath = true}
 local tools = read(comp, "GetToolList", false)
 if type(tools) ~= "table" then return fail("Cannot read the Fusion node list") end
 local nodes, selected = {}, nil
@@ -55,7 +58,7 @@ for key, tool in pairs(tools) do
   if key ~= "__flags" then
     local row = describe(tool)
     if not row.name then return fail("Fusion returned an unnamed node") end
-    nodes[#nodes + 1] = row
+    if not curves[row.reg_id] then nodes[#nodes + 1] = row end
     if row.name == args.fusion_tool then
       if selected then return fail("Ambiguous fusion_tool name") end
       selected, result.fusion_tool, result.reg_id = tool, row.name, row.reg_id
@@ -140,6 +143,12 @@ local function finite(n)
   return type(n) == "number" and n == n and math.abs(n) < math.huge
 end
 
+-- Key frames count in the composition; keyframe_fusion takes seconds from the clip's start.
+local left = read(item, "GetLeftOffset")
+local function seconds(frame)
+  return finite(frame) and finite(left) and (frame - left) / fps or nil
+end
+
 local function inspect(entry)
   local pin, a = entry.pin, entry.attrs
   local row = {id = a.INPS_ID, label = a.INPS_Name, type = a.INPS_DataType,
@@ -162,6 +171,7 @@ local function inspect(entry)
         row.last_key = math.max(row.last_key or frame, frame)
       end
     end
+    row.first_key_seconds, row.last_key_seconds = seconds(row.first_key), seconds(row.last_key)
   end
   if output then
     local tool = read(output, "GetTool")
