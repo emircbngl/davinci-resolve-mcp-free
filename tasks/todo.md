@@ -949,15 +949,17 @@ Approved by Emir. Resolve goes to 21.2.2 Free (he installs it); live checks run 
 the project "resolve-pilot-21" only. Library and preferences backed up first.
 
 - [x] Back up the project library and config.user.xml (identical copies, 2026-12-22).
-- [ ] Merge #9 (insert_fusion_template) and #10 (inspect_fusion), Mintimate's authorship kept.
-- [ ] #9: fractional rates as in add_title; no scratch timeline or empty track left behind;
-      similar names for a wrong template name.
-- [ ] #10: key times in seconds too; comp_index in keyframe_fusion; no spline nodes in the
+- [x] Merge #9 (insert_fusion_template) and #10 (inspect_fusion), Mintimate's authorship kept.
+- [x] #9: no scratch timeline or empty track left behind; similar names for a wrong name.
+- [ ] #9: fractional rates. First measure how a nest at another rate decomposes.
+- [x] #10: key times in seconds too; comp_index in keyframe_fusion; no spline nodes in the
       list; a test that proves nothing in the project changed.
 - [ ] Both: ledger entries from our own run; tool counts in README and examples.
-- [ ] list_fusion_templates: offline, from Templates.drfx and the user's folders, with the
+- [x] list_fusion_templates: offline, from Templates.drfx and the user's folders, with the
       inputs that hold the text.
-- [ ] set_fusion_inputs: text, numbers, points on a title / template, read back.
+- [ ] set_fusion_inputs: text, numbers, points on a title / template, read back. Written and
+      tested on the mock; still to run in Resolve (does a group's Input1 take text, does
+      writing to a Follower keep the animation).
 - [ ] Measure on 21.2.2: Console channel, DecomposeInPlace, SetEnd, group text inputs, Fusion
       keys on a video clip, AddTransition, SetSpeed, SetFades, AddEffect, SetPosition,
       MoveItems, RippleDeleteSilence. What Free refuses becomes a trap, not a tool.
