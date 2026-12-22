@@ -144,8 +144,8 @@ subtitle track (or export_srt for a file). For a rough cut pass plan_id instead 
 (add_subtitles(plan_id=...) / export_srt(plan_id=...)): the captions follow the cut. \
 Never append .srt files with append_clips. Before risky edits (removing clips, \
 big rebuilds) call checkpoint(action='save'); the API has no undo. Titles: \
-add_title overlays Text+ on a track above V1; never insert titles any other way, as Resolve's \
-own title insert splits and ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
+add_title overlays Text+ as a compound. For an installed native title or generator use \
+insert_fusion_template. Direct title insertion on V1 ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
 
 Tool list: RESOLVE_PILOT_TOOLSET=core lists the talking-footage loop (about 15 tools). \
@@ -2965,6 +2965,29 @@ def add_subtitles(
     return out
 
 
+@tool(EDIT_RESOLVE, title="Insert a native Fusion template")
+def insert_fusion_template(
+    template_name: Annotated[str, Field(
+        min_length=1, description="Exact installed Effects Library name.")],
+    kind: Literal["title", "generator"],
+    start_seconds: Annotated[float, Field(ge=0)],
+    duration_seconds: Annotated[float | None, Field(
+        gt=0, description="Omit for the template's default length.")] = None,
+    track: Annotated[int | None, Field(
+        ge=2, description="Default: lowest free video track above V1.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Place an editable Fusion title or generator within the current edit (Resolve 21.2.1+).
+
+    Uses the template's own controls and defaults. Check the result with timeline_frames.
+    On a partial failure inspect the reported track and frame before retrying.
+    """
+    return control.perform(
+        lua_lib.snippet_insert_fusion_template(template_name, kind, start_seconds,
+                                               duration_seconds, track),
+        None, channel)
+
+
 @tool(EDIT_RESOLVE, title="Add a title")
 def add_title(
     text: Annotated[str, Field(min_length=1, description="Title text (any language; line breaks allowed).")],
@@ -3693,6 +3716,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "run_lua": ["bridge", "console"],
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
+    "insert_fusion_template": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
     "grade_clips": _LUA_ONLY,
     "make_format_version": _LUA_ONLY,

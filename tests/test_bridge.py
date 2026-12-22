@@ -157,6 +157,7 @@ _SNIPPET_SAMPLES = {
     "manage_timelines": {"action": "rename", "name": "A", "new_name": "B"},
     "edit_markers": {"action": "update", "seconds": [1.5], "color": "red", "note": "n", "new_color": "green"},
     "grade_clips": {"indices": [0], "slope": [1.1, 1, 0.9], "saturation": 1.2, "still_dir": "/x"},
+    "insert_fusion_template": {"template_name": "Text+", "kind": "title", "start_seconds": 0},
     "add_title": {"text": "Hi", "start_seconds": 1, "duration_seconds": 7, "position": (0.5, 0.2),
                   "color": (1, 1, 0), "size": 0.1, "font": "Open Sans"},
     "import_media": {"paths": ["/x.mov"], "bin": "B-roll/Day 1"},
