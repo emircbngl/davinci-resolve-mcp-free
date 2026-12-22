@@ -1,6 +1,6 @@
 ---
 name: resolve-animation
-description: Add motion to an edit — titles that fade, rise, pop or type on, a slow zoom or pan across a clip, animated lower thirds, counters and progress bars, keyframes on a title's size or position. Use for "animate this title", "Ken Burns", "zoom in slowly", "add a lower third", "make the number count up".
+description: Add motion to an edit — Resolve's own title templates with your text, titles that fade, rise, pop or type on, a slow zoom or pan across a clip, animated lower thirds, counters and progress bars, keyframes on a title's size or position. Use for "animate this title", "Ken Burns", "zoom in slowly", "add a lower third", "make the number count up".
 ---
 
 # resolve-animation
@@ -22,7 +22,14 @@ Motion made inside Resolve (titles, Fusion keyframes) and made outside it and la
 
 ## Installed Fusion templates (Resolve 21.2.1+)
 
-Use `insert_fusion_template(template_name="Text+", kind="title", start_seconds=2, duration_seconds=3, track=3)` for a directly editable item. Use the exact installed name and `kind="generator"` for a Fusion generator. Both use the template defaults. Confirm `ok` and `native` before using the returned track and index. Inspect the first, middle and last frames for font or plugin problems. If placement is uncertain, inspect the target before retrying and keep any reported scratch timeline.
+Resolve ships over a hundred animated title designs. Pick, place, then put your words in:
+
+1. `list_fusion_templates(query="lower third")` → names, and for each the inputs that hold its text (`text_inputs`, with the sample text). `kind="generator"` for backgrounds. Works while Resolve is closed.
+2. `insert_fusion_template(template_name="Digital Glitch Lower Third", kind="title", start_seconds=2, duration_seconds=4)` → `track`, `index`, `fusion_tool`, `text_inputs`. Confirm `ok` and `native`. A wrong name comes back with `similar`.
+3. `set_fusion_inputs(track=2, index=0, inputs=[{"input": "Input1", "text": "Ayşe Yılmaz"}, {"input": "Input21", "text": "Rehber"}])`. Sizes and colours are numbers (`value`), positions are `point`. `refused` means nothing was written; `previous` holds the old values.
+4. `timeline_frames` at the start, middle and end: many designs are cut for short words, so check that the text fits, and look for a missing font.
+
+A failed insert takes itself back. Only when `check_before_retry` is set, inspect that track first and keep the scratch timeline it names.
 
 ## Workflow
 

@@ -926,6 +926,47 @@ return base
 """
 
 
+def snippet_set_fusion_inputs(track: int, index: int, values: list[tuple[str, Any]],
+                              tool: str | None = None, comp_index: int | None = None) -> str:
+    """Set the text, numbers and points of a title or Fusion template on the timeline, and
+    read them back. All or nothing: one refused input and none is written.
+
+    Text goes only to inputs that hold a caption (Text+'s StyledText, a template group's
+    published text box), never to scripts, comments or file paths. Some templates animate
+    their text letter by letter through a modifier that holds the words (StyledTextFollower)
+    or shares them (PublishText); the words are then written there, which keeps the
+    animation. Any other driven input (keys, connections, expressions) is refused.
+    """
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    _check_comp_index(comp_index)
+    if not values:
+        raise ValueError("inputs must not be empty")
+    rows: list[dict[str, Any]] = []
+    for name, val in values:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("input must not be empty")
+        if any(r["input"] == name for r in rows):
+            raise ValueError(f"input {name!r} is given twice")
+        if isinstance(val, str):
+            if len(val) > 5000 or any(ord(c) < 32 and c not in "\n\t" for c in val):
+                raise ValueError("text is at most 5000 printable characters (line breaks allowed)")
+            kind = "Text"
+        elif isinstance(val, (list, tuple)):
+            if len(val) != 2 or not all(math.isfinite(float(v)) for v in val):
+                raise ValueError("a point value is [x, y]")
+            kind, val = "Point", [float(val[0]), float(val[1])]
+        elif isinstance(val, bool) or not math.isfinite(float(val)):
+            raise ValueError("a value is text, a finite number or a point [x, y]")
+        else:
+            kind, val = "Number", float(val)
+        rows.append({"input": name, "kind": kind, "value": val})
+    script = Path(__file__).with_name("set_fusion_inputs.lua").read_text(encoding="utf-8")
+    args = dict(track=int(track), index=int(index), comp_index=comp_index, tool=tool, rows=rows)
+    return ("-- resolve-pilot: set_fusion_inputs\n" + _TIMELINE_PREAMBLE + _CLIP_ITEMS + _FUSION_TARGET
+            + f"local args = {to_lua(args)}\n" + script)
+
+
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
     """Where make_overlay's file goes: the current timeline's size and fps, and a video track
     above V1 that is free over [start, start + duration) (the given one, checked)."""

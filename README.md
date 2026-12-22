@@ -62,7 +62,7 @@ Point your MCP client at the absolute path to `resolve-pilot` in that environmen
 }
 ```
 
-`env` is optional. To list 15 tools instead of 60, set `RESOLVE_PILOT_TOOLSET` to `core` (omit it, or set `full`, for every tool). Claude Desktop's JSON has no comments, so add the key only if you want it.
+`env` is optional. To list 15 tools instead of 62, set `RESOLVE_PILOT_TOOLSET` to `core` (omit it, or set `full`, for every tool). Claude Desktop's JSON has no comments, so add the key only if you want it.
 
 **Claude Code** — register via the CLI (or put [`examples/claude_code_mcp.json`](examples/claude_code_mcp.json) at `.mcp.json` in a project):
 
@@ -70,7 +70,7 @@ Point your MCP client at the absolute path to `resolve-pilot` in that environmen
 claude mcp add resolve-pilot -s user -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
 ```
 
-`.mcp.json` accepts `env`. Optional: `"RESOLVE_PILOT_TOOLSET": "core"` (15 tools). Omit it for `full` (all 60). The JSON file has no comments, so add the key only if you want it.
+`.mcp.json` accepts `env`. Optional: `"RESOLVE_PILOT_TOOLSET": "core"` (15 tools). Omit it for `full` (all 62). The JSON file has no comments, so add the key only if you want it.
 
 **Codex CLI** — register via `codex mcp add`:
 
@@ -87,7 +87,7 @@ startup_timeout_sec = 30
 tool_timeout_sec = 300
 
 [mcp_servers.resolve-pilot.env]
-# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 60).
+# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 62).
 # RESOLVE_PILOT_TOOLSET = "core"
 ```
 
@@ -105,7 +105,7 @@ tool_timeout_sec = 300
 }
 ```
 
-`env` is optional. Gemini's settings file is strict JSON: add `"RESOLVE_PILOT_TOOLSET": "core"` only if you want the 15-tool list. Omit it for `full` (all 60).
+`env` is optional. Gemini's settings file is strict JSON: add `"RESOLVE_PILOT_TOOLSET": "core"` only if you want the 15-tool list. Omit it for `full` (all 62).
 
 **Antigravity** — register via `agy mcp add`:
 
@@ -127,7 +127,7 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 }
 ```
 
-`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 60). The config is strict JSON, so there is no comment to uncomment.
+`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 62). The config is strict JSON, so there is no comment to uncomment.
 
 **Cursor** — merge into `~/.cursor/mcp.json` (global) or `<workspace>/.cursor/mcp.json` (project; see [`examples/cursor_mcp.json`](examples/cursor_mcp.json)):
 
@@ -142,7 +142,7 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 }
 ```
 
-`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 60).
+`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 62).
 
 **VS Code (GitHub Copilot agent mode)** — add `.vscode/mcp.json` to your workspace (see [`examples/vscode_mcp.json`](examples/vscode_mcp.json), or register globally with `code --add-mcp`):
 
@@ -153,7 +153,7 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
       "type": "stdio",
       "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
       "env": {
-        // Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 60).
+        // Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 62).
         // "RESOLVE_PILOT_TOOLSET": "core"
       }
     }
@@ -174,7 +174,7 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 }
 ```
 
-`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 60).
+`env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (all 62).
 
 **Grok CLI** — register via `grok mcp add` (check connectivity with `grok mcp doctor resolve-pilot`):
 
@@ -191,7 +191,7 @@ args = []
 enabled = true
 
 [mcp_servers.resolve-pilot.env]
-# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 60).
+# Optional. Uncomment for the 15-tool talking-footage list; omit for full (all 62).
 # RESOLVE_PILOT_TOOLSET = "core"
 ```
 
@@ -251,7 +251,7 @@ After connecting, ask your agent things like:
 | See | `grab_frames` · `scene_frames` · `read_video` (speech + frames) · `screenshot_resolve` (macOS) · `timeline_frames` (the edit as Resolve renders it, any OS) · `thumbnail_candidates` (each scene's sharpest, best-exposed frame) — images the agent looks at; `keep_files=true` keeps the images and returns their paths |
 | Plan | `plan_from_transcript` (cuts placed in the real pauses between words; `drop_words`, `max_pause_seconds`; `append_to` cuts several files into one plan) · `plan_from_scenes` · `create_plan` · `get_plan` · `edit_plan` |
 | Export | `export_fcpxml` · `export_srt` (a transcript's own times, or with `plan_id` captions that follow the rough cut) · `render_preview` (the plan as a small MP4 without Resolve, checked automatically: cuts in sound, level jumps, flash clips, dead stretches) · `export_chapters` (YouTube chapters from markers or a plan, kept to YouTube's rules) · `mix_audio` (speech at -14 LUFS, music ducked under it; a WAV or the video with the new sound) · `make_overlay` (an animated lower third, counter, progress bar or popping title as a ProRes 4444 .mov with alpha, laid over the edit if asked) |
-| Resolve (auto-routed) | `get_resolve_state` · `import_timeline` (with `plan_id`: the timeline is compared with the plan) · `add_markers` · `edit_markers` (list / delete / update) · `manage_timelines` (list / open / rename / duplicate) · `add_quality_markers` · `set_clip_color` · `apply_lut` (a LUT file, or the built-in `hlg-to-rec709` for pale phone HDR clips) · `grade_clips` (CDL by numbers or copy a grade, verified on the frames) · `queue_render` (preset, or format / codec / size / range) · `make_format_version` (9:16, 4:5, 1:1 copy, centre-cropped) · `render_status` · `add_subtitles` · `add_title` (animated Text+ compound) · `insert_fusion_template` (native title or generator, Resolve 21.2.1+) · `animate_clip` (zoom / pan over a clip: rendered from its source and laid over it, or Resolve's own Dynamic Zoom) · `keyframe_fusion` (keys on any number or point input of a title or Fusion clip, read back) · `checkpoint` (save / restore / .drp backup) · `open_page` |
+| Resolve (auto-routed) | `get_resolve_state` · `import_timeline` (with `plan_id`: the timeline is compared with the plan) · `add_markers` · `edit_markers` (list / delete / update) · `manage_timelines` (list / open / rename / duplicate) · `add_quality_markers` · `set_clip_color` · `apply_lut` (a LUT file, or the built-in `hlg-to-rec709` for pale phone HDR clips) · `grade_clips` (CDL by numbers or copy a grade, verified on the frames) · `queue_render` (preset, or format / codec / size / range) · `make_format_version` (9:16, 4:5, 1:1 copy, centre-cropped) · `render_status` · `add_subtitles` · `add_title` (animated Text+ compound) · `list_fusion_templates` (the title and generator templates installed with Resolve, and which inputs hold their text) · `insert_fusion_template` (puts one on a free track as a native, editable item, Resolve 21.2.1+) · `set_fusion_inputs` (its words, size, colour or position, read back) · `animate_clip` (zoom / pan over a clip: rendered from its source and laid over it, or Resolve's own Dynamic Zoom) · `keyframe_fusion` (keys on any number or point input of a title or Fusion clip, read back) · `checkpoint` (save / restore / .drp backup) · `open_page` |
 | Build timelines (auto-routed) | `import_media` (into bins, no duplicates) · `append_clips` (source ranges onto the current, a named or a new timeline, any track) · `remove_clips` (by index, name-checked) |
 | Inspector & tracks (auto-routed) | `inspect_fusion` (read nodes, inputs, connections and key ranges) · `set_clip_properties` (zoom, pan, crop, opacity, scaling, enable; read back) · `set_tracks` (add, rename, mute/hide, lock) · `export_timeline` (FCPXML, EDL, AAF, OTIO, DRT, CSV) |
 | Lua | `run_lua` (live) · `list_lua_snippets` · `render_lua_snippet` (paste) |
@@ -259,13 +259,21 @@ After connecting, ask your agent things like:
 
 ### Native Fusion templates
 
-On Resolve 21.2.1+ use `insert_fusion_template` to place an installed Fusion title or generator on a free video track above V1. Give its exact Effects Library name. For example, on a timeline at least five seconds long:
+Three calls turn one of Resolve's own title designs into your title. `list_fusion_templates(query="lower third")` reads the installed templates (134 titles in 21.2) with the inputs that hold their text; Resolve need not be running. `insert_fusion_template` places one on a free video track above V1 (Resolve 21.2.1+), by its exact name:
 
 ```json
-{"template_name": "Text+", "kind": "title", "track": 3, "start_seconds": 2, "duration_seconds": 3}
+{"template_name": "Digital Glitch Lower Third", "kind": "title", "track": 3, "start_seconds": 2, "duration_seconds": 3}
 ```
 
-Use `kind="generator"` for a Fusion generator. Omit `track` for the lowest free enabled, unlocked track and `duration_seconds` for the template's own length. The whole range must fit within the edit. The tool inserts on a temporary timeline, appends its video and decomposes the new nest. Check `native` and the returned track and index, then look at `timeline_frames`. If `check_before_retry` is set, inspect the destination first. A retained `scratch_timeline` may still be in use.
+Its result names the `index`, `fusion_tool` and `text_inputs`, which go to `set_fusion_inputs`:
+
+```json
+{"track": 3, "index": 0, "inputs": [{"input": "Input1", "text": "Ayşe Yılmaz"}, {"input": "Input21", "text": "Guide"}]}
+```
+
+Nothing is written if one of the inputs is animated, driven by another tool or not a caption, and `previous` holds the old values.
+
+Use `kind="generator"` for a Fusion generator. Omit `track` for the lowest free enabled, unlocked track and `duration_seconds` for the template's own length. The whole range must fit within the edit. The tool inserts on a temporary timeline, appends its video and decomposes the new nest. Check `native` and the returned track and index, then look at `timeline_frames`. A failed insert is taken back: the edit, its tracks and the media pool are as before. Only if that fails too is `check_before_retry` set; then inspect the destination first, and keep the `scratch_timeline` it names.
 
 ### Inspect a Fusion title or composition
 
@@ -282,12 +290,12 @@ Groups and macros come first. Pass an exact `fusion_tool` name from the result t
 ```
 
 - Use `next_offset` as the next `offset` with the same query. If the clip has multiple compositions, choose a one-based `comp_index` from the returned list.
-- Each input reports its driver. Connected inputs can include their upstream node and output. Key ranges are in the composition's frame coordinates. A missing key count means the host did not give a usable list.
+- Each input reports its driver. Connected inputs can include their upstream node and output. Key ranges are in the composition's frames and, as `first_key_seconds` / `last_key_seconds`, in seconds from the clip's start, which is what `keyframe_fusion` takes. A missing key count means the host did not give a usable list.
 - Values are off by default. Opt in on a named node for static numbers, points and recognized short captions. Expressions and arbitrary text fields such as file paths and scripts are omitted. A static input is not necessarily editable.
 
 ### Tool schemas and toolsets
 
-Schemas are portable (no `$ref`, `oneOf`, `anyOf`, or `const`), so Claude, Codex, Gemini, Cursor, and other MCP clients can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `RESOLVE_PILOT_TOOLSET=core` lists these 15 tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 60. `run_lua` and `render_lua_snippet` take `args` as a JSON-object string. Set `RESOLVE_PILOT_TOOLSET` in a client's `env` where the client has one; leave it unset for `full`.
+Schemas are portable (no `$ref`, `oneOf`, `anyOf`, or `const`), so Claude, Codex, Gemini, Cursor, and other MCP clients can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `RESOLVE_PILOT_TOOLSET=core` lists these 15 tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 62. `run_lua` and `render_lua_snippet` take `args` as a JSON-object string. Set `RESOLVE_PILOT_TOOLSET` in a client's `env` where the client has one; leave it unset for `full`.
 
 Designed for agents:
 - **Plans live on the server.** The agent gets a `plan_id` and refines the cut with small operations (`keep`, `trim`, `move`, `insert`, `set`, …) instead of re-sending a whole timeline as JSON.
@@ -365,6 +373,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 | `menu_pick` | macOS UI | ✅ 20.3 Free, macOS (macOS UI) | Workspace › Scripts › ResolvePilotBridge; Workspace › Console on 20.3.2 from the Mac App Store in Spanish (clicked as Área de trabajo › Consola de comandos) |
 | `add_subtitles` | Studio API · bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | timelines starting at 0 and at 01:00:00:00; a plan's 176 captions, each within a frame of the file<br>21.2.0: a plan's 176 captions, then replaced |
 | `insert_fusion_template` | bridge · Console window · paste Lua | ✅ 21.2.1 Free, macOS (paste Lua) | generated Lua run in the Console: a title on V3 and a generator on V4, 60 frames each at 24 fps, native comps and pictures checked, occupied V3 refused |
+| `set_fusion_inputs` | bridge · Console window · paste Lua | not yet | new in 0.7.0 |
 | `add_title` | bridge · Console window · paste Lua | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | overlay above V1, the edit left alone<br>21.2.0: Turkish letters, seen in a frame; animation slide_up, pop and typewriter keyed in and faded out, seen frame by frame |
 | `make_overlay` | bridge · Console window · paste Lua | ✅ 21.2.0 Free, macOS (Console window) | a Turkish lower third placed at 1 s on a 3840x2160 24 fps timeline: size and fps taken from it, V2 added, the band sliding in over the picture with its alpha kept, gone by 4.9 s |
 | `keyframe_fusion` | bridge · Console window · paste Lua | ✅ 21.2.0 Free, macOS (Console window) | Size and Center (an XY path) keyed on a Text+ from Resolve, read back and seen growing and moving; a video clip refused |

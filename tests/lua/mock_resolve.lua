@@ -83,7 +83,8 @@ function Item:GetMediaPoolItem()
   if self.mpi then return self.mpi end
   if self.comp then return nil end
   local item = self
-  return { GetClipProperty = function(_, key)
+  return { GetUniqueId = function() return "media of " .. tostring(item.path or item.name) end,
+    GetClipProperty = function(_, key)
     if key == "File Path" then return item.path end
     if key == "Input Color Space" then return item.color_space or "Project" end
   end }
@@ -229,6 +230,11 @@ function Timeline:AddTrack(kind, sub)
   if not self.tracks[kind] then return false end
   if kind == "audio" and sub ~= nil and not AUDIO_SUBTYPES[sub] then return false end
   table.insert(self.tracks[kind], {})
+  return true
+end
+function Timeline:DeleteTrack(kind, i)
+  if not (self.tracks[kind] and self.tracks[kind][i]) then return false end
+  table.remove(self.tracks[kind], i)
   return true
 end
 function Timeline:GetItemListInTrack(kind, index) return (self.tracks[kind] or {})[index] or {} end

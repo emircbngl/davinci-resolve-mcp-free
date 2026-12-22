@@ -55,7 +55,9 @@ except ImportError:  # mcp 1.x
     from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
-from resolve_pilot import __version__, _jobs, analyzers, bridge, control, luts, resolve_app, traps, verified
+from resolve_pilot import (
+    __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, resolve_app, traps, verified,
+)
 from resolve_pilot.bridge import console
 from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
@@ -145,8 +147,8 @@ subtitle track (or export_srt for a file). For a rough cut pass plan_id instead 
 (add_subtitles(plan_id=...) / export_srt(plan_id=...)): the captions follow the cut. \
 Never append .srt files with append_clips. Before risky edits (removing clips, \
 big rebuilds) call checkpoint(action='save'); the API has no undo. Titles: \
-add_title overlays Text+ as a compound. For an installed native title or generator use \
-insert_fusion_template. Direct title insertion on V1 ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
+add_title overlays Text+ as a compound. For Resolve's own title designs: list_fusion_templates, \
+insert_fusion_template, then set_fusion_inputs for the words. Direct title insertion on V1 ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
 
 Tool list: RESOLVE_PILOT_TOOLSET=core lists the talking-footage loop (about 15 tools). \
@@ -3003,13 +3005,81 @@ def insert_fusion_template(
 ) -> dict[str, Any]:
     """Place an editable Fusion title or generator within the current edit (Resolve 21.2.1+).
 
-    Uses the template's own controls and defaults. Check the result with timeline_frames.
-    On a partial failure inspect the reported track and frame before retrying.
+    list_fusion_templates has the names. The template comes with its sample text: pass the
+    returned `text_inputs` to set_fusion_inputs, then look with timeline_frames. A failed
+    insert is taken back; if `check_before_retry` is set, inspect that track and frame first.
     """
-    return control.perform(
+    out = control.perform(
         lua_lib.snippet_insert_fusion_template(template_name, kind, start_seconds,
                                                duration_seconds, track),
         None, channel)
+    if out.get("ok"):
+        known = next((t for t in fusion_templates.templates(kind) if t["name"] == template_name), {})
+        out.update({k: known[k] for k in ("fusion_tool", "text_inputs") if k in known})
+    elif out.get("template_missing"):
+        out["similar"] = fusion_templates.similar(template_name, kind)
+    return out
+
+
+@tool(READ, title="List installed Fusion templates")
+def list_fusion_templates(
+    kind: Literal["title", "generator", "transition", "effect"] = "title",
+    query: Annotated[str | None, Field(description="Words in the name or category, e.g. 'lower third'.")] = None,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=200)] = 40,
+) -> dict[str, Any]:
+    """The templates in Resolve's Effects Library (its own and the user's), read from disk, so
+    Resolve need not run. Titles and generators go to insert_fusion_template by `name`.
+
+    `text_inputs` are the inputs holding the words, for set_fusion_inputs: `input` with the
+    row's `fusion_tool`, `default` the sample text. Plain "Text+" is built in and not listed.
+    """
+    words = (query or "").casefold().split()
+    rows = [t for t in fusion_templates.templates(kind)
+            if all(w in f"{t['name']} {t.get('category', '')}".casefold() for w in words)]
+    out: dict[str, Any] = {"kind": kind, "total": len(rows), "templates": [
+        {k: v for k, v in t.items() if k not in ("kind", "tool_type") and not (k == "source" and v == "resolve")}
+        for t in rows[offset:offset + limit]]}
+    if offset + limit < len(rows):
+        out["next_offset"] = offset + limit
+    if not rows and query:
+        out["similar"] = fusion_templates.similar(query, kind)
+    if not fusion_templates.template_roots():
+        out["note"] = "No template folder was found on this computer: is DaVinci Resolve installed here?"
+    return out
+
+
+class FusionInput(BaseModel):
+    input: str = Field(min_length=1, description="Exact input ID, e.g. StyledText, Input1, Size, Center.")
+    text: str | None = Field(None, max_length=5000, description="For a caption; line breaks allowed.")
+    value: float | None = Field(None, description="For a number input (Size, Red1...).")
+    point: list[float] | None = Field(None, min_length=2, max_length=2, description="For a point input: [x, y].")
+
+
+@tool(EDIT_RESOLVE, title="Set text and values of a title")
+def set_fusion_inputs(
+    index: Annotated[int, Field(ge=0, description="0-based clip index on the track, as insert_fusion_template returns it.")],
+    inputs: Annotated[list[FusionInput], Field(min_length=1, max_length=50)],
+    track: Annotated[int, Field(ge=1, description="Video track (V1 = 1).")] = 1,
+    fusion_tool: Annotated[str | None, Field(description=(
+        "Default: the template's group, or its Text+."))] = None,
+    comp_index: Annotated[int | None, Field(ge=1, description="One-based if several.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Change the words, numbers or points of a title or Fusion template on the timeline.
+
+    All or nothing: `refused` says why an input cannot be written (animated, driven by another
+    tool, not a caption) and then nothing changes. Values are read back: trust `ok` and
+    `mismatched`; `previous` undoes it. Not for add_title's titles (compound clips) or video clips.
+    """
+    values: list[tuple[str, Any]] = []
+    for row in inputs:
+        given = [v for v in (row.text, row.value, row.point) if v is not None]
+        if len(given) != 1:
+            raise ValueError(f"{row.input}: give exactly one of text, value or point")
+        values.append((row.input, given[0]))
+    return control.perform(
+        lua_lib.snippet_set_fusion_inputs(track, index, values, fusion_tool, comp_index), None, channel)
 
 
 @tool(EDIT_RESOLVE, title="Add a title")
@@ -3742,6 +3812,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
+    "set_fusion_inputs": _LUA_ONLY,
     "inspect_fusion": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
     "grade_clips": _LUA_ONLY,

@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-- `insert_fusion_template` places one installed Fusion title or generator on an upper video track as a native, editable item. Requires Resolve 21.2.1+ with `DecomposeInPlace`. Existing `add_title` calls keep their compound clip behavior.
-- `inspect_fusion` reads Fusion nodes, input IDs, upstream connections and key ranges on a timeline clip. Results are paged and control values are opt-in.
+Resolve's own title designs, with your words in them:
+
+- `list_fusion_templates` lists the title, generator, transition and effect templates installed with Resolve and in the user's folders, with the inputs that hold each one's text. It reads them from disk, so Resolve need not run.
+- `insert_fusion_template` places one installed Fusion title or generator on an upper video track as a native, editable item. Requires Resolve 21.2.1+ with `DecomposeInPlace`. Existing `add_title` calls keep their compound clip behavior. A failed insert is taken back, tracks and scratch timeline included; a wrong name comes back with similar ones. By [@Mintimate](https://github.com/Mintimate) ([#9](https://github.com/emircbngl/davinci-resolve-mcp-free/pull/9)).
+- `set_fusion_inputs` changes the text, numbers and points of a title or template on the timeline and reads them back. All or nothing: animated, connected and expression-driven inputs are refused, and text goes only to captions, never to scripts. In templates that animate letter by letter, the words are written to the modifier that holds them.
+- `inspect_fusion` reads Fusion nodes, input IDs, upstream connections and key ranges on a timeline clip, without changing it. Results are paged and control values are opt-in. Key times also come in seconds from the clip's start. By [@Mintimate](https://github.com/Mintimate) ([#10](https://github.com/emircbngl/davinci-resolve-mcp-free/pull/10)).
+- `keyframe_fusion` takes `comp_index`. With several compositions, or several Text+ and no `fusion_tool`, it now asks instead of taking the first.
 
 ## 0.6.0
 

@@ -5,7 +5,8 @@ local page, tc = resolve:GetCurrentPage(), timeline:GetCurrentTimecode()
 local first, last = timeline:GetStartFrame(), timeline:GetEndFrame()
 local start = first + math.floor(args.start * fps + 0.5)
 local length = args.duration and math.floor(args.duration * fps + 0.5)
-local scratch, scratch_name, attempted
+local tracks_before = timeline:GetTrackCount("video")
+local scratch, scratch_name, media_id, attempted
 local result = {ok = false, timeline = timeline:GetName(), kind = args.kind,
                 start_frame = start, start_seconds = (start - first) / fps, fps = fps}
 
@@ -50,9 +51,11 @@ local function place()
   end
   local name = "resolve-pilot template " .. tostring({}):match("%x+$")
   local created = assert(mp:CreateEmptyTimeline(name), "Could not create a scratch timeline")
-  assert(created:GetUniqueId() and created:GetUniqueId() ~= timeline:GetUniqueId()
-         and created:GetName() == name, "Could not identify scratch timeline")
-  scratch, scratch_name = created, name
+  scratch_name = name
+  -- Only a timeline that is surely not the edit may be deleted later.
+  assert(created:GetUniqueId() and created:GetUniqueId() ~= timeline:GetUniqueId(),
+         "Could not identify scratch timeline")
+  scratch = created
   assert(project:SetCurrentTimeline(scratch) and current(scratch) and not current(timeline),
          "Could not switch to a separate scratch timeline")
   for _, key in ipairs({"timelineFrameRate", "timelineResolutionWidth", "timelineResolutionHeight"}) do
@@ -72,8 +75,12 @@ local function place()
   else
     source = scratch:InsertFusionGeneratorIntoTimeline(args.name)
   end
-  assert(source and source:GetStart() == origin and source:GetFusionCompCount() == 1
-         and not source:GetMediaPoolItem(), "Check the installed Fusion " .. args.kind .. " name: " .. args.name)
+  if not source then
+    result.template_missing = true
+    error("Resolve has no Fusion " .. args.kind .. " named '" .. args.name .. "'", 0)
+  end
+  assert(source:GetStart() == origin and source:GetFusionCompCount() == 1
+         and not source:GetMediaPoolItem(), "'" .. args.name .. "' did not insert as one Fusion " .. args.kind)
   assert(type(source.DecomposeInPlace) == "function",
          "Native placement requires DecomposeInPlace (Resolve 21.2.1+)")
   length = length or source:GetDuration()
@@ -86,7 +93,7 @@ local function place()
   assert(scratch:GetEndFrame() == origin + length, "Unexpected scratch length")
   local template = assert(source:GetName(), "Missing template name")
   local media = assert(scratch:GetMediaPoolItem(), "Could not read the scratch timeline media")
-  local media_id = assert(media:GetUniqueId(), "Missing scratch media ID")
+  media_id = assert(media:GetUniqueId(), "Missing scratch media ID")
   assert(project:SetCurrentTimeline(timeline) and current(timeline), "Could not restore target timeline")
   local count = timeline:GetTrackCount("video")
   while count < track do
@@ -132,25 +139,59 @@ local function place()
   result.native, result.ok = true, true
 end
 
+-- What a failed insert left on the edit is ours to take back: the nest, known by its media,
+-- and the empty tracks we added. True only when nothing of ours is there any more.
+local function take_back()
+  local function nests()
+    local found = {}
+    for t = 1, timeline:GetTrackCount("video") do
+      local items = assert(timeline:GetItemListInTrack("video", t))
+      for k, it in pairs(items) do
+        local media = k ~= "__flags" and it:GetMediaPoolItem()
+        if media and media:GetUniqueId() == media_id then found[#found + 1] = it end
+      end
+    end
+    return found
+  end
+  local left = media_id and nests() or {}
+  if #left > 0 then
+    timeline:DeleteClips(left, false)
+    left = nests()
+  end
+  for t = timeline:GetTrackCount("video"), tracks_before + 1, -1 do
+    if #assert(timeline:GetItemListInTrack("video", t)) > 0 then break end
+    timeline:DeleteTrack("video", t)
+  end
+  return #left == 0 and (not result.track or available(result.track))
+end
+
 local ok, err = pcall(place)
-if not ok then result.error = tostring(err) end
--- An append can succeed even when its response is missing. Keep the source
--- in that case: deleting a timeline still referenced by a nest can break it.
+if not ok then result.error = tostring(err):gsub("^[^\n]-:%d+: ", "") end
 local restored = pcall(function()
   if not current(timeline) then assert(project:SetCurrentTimeline(timeline) and current(timeline)) end
+end)
+local undone = result.ok or not attempted
+if not result.ok and restored and (attempted or timeline:GetTrackCount("video") > tracks_before) then
+  local fine, clean = pcall(take_back)
+  undone = fine and clean
+end
+restored = pcall(function()
+  assert(restored)
   if tc and timeline:GetCurrentTimecode() ~= tc then assert(timeline:SetCurrentTimecode(tc)) end
   if page and resolve:GetCurrentPage() ~= page then assert(resolve:OpenPage(page)) end
-end)
+end) and restored
 if not restored then result.restore_failed = true end
-if scratch then
+-- An append can succeed even when its response is missing. While a nest may still play the
+-- scratch timeline, keep it: deleting it would break the nest.
+if scratch_name then
   local retained = scratch_name
-  if restored and (not attempted or result.ok) then
+  if scratch and restored and undone then
     local clean, removed = pcall(function() return mp:DeleteTimelines({scratch}) end)
     if clean and removed then retained = nil end
   end
   result.scratch_timeline = retained
 end
-if attempted and not result.ok then
+if not undone then
   result.check_before_retry = true
   result.error = result.error .. ". Inspect V" .. result.track .. " at frame " .. start .. " before retrying."
 end

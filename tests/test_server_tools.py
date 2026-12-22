@@ -48,6 +48,7 @@ EXPECTED_TOOLS = {
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
+    "list_fusion_templates", "set_fusion_inputs",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -57,13 +58,13 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 60
+    assert len(EXPECTED_TOOLS) == 62
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
 def test_vision_tools_are_read_only_and_markers_are_not():
     ann = _annotations()
-    for name in ("inspect_fusion", "grab_frames", "scene_frames", "read_video",
+    for name in ("inspect_fusion", "list_fusion_templates", "grab_frames", "scene_frames", "read_video",
                  "screenshot_resolve", "analyze_quality"):
         assert ann[name]["readOnlyHint"] is True, name
     assert ann["add_quality_markers"]["readOnlyHint"] is False
@@ -348,5 +349,6 @@ def test_advertised_schemas_carry_no_generated_titles():
     assert "title" in listed["create_plan"]["inputSchema"]["properties"]
     # A guard against bloat (generated titles, long descriptions), not a fixed size: 52 tools
     # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k, 0.6.0's animation
-    # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 62_000
+    # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k, 0.7.0's
+    # template tools (list / insert / inspect / set) to 65k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 65_000

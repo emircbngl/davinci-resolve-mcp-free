@@ -91,13 +91,59 @@ def test_unsupported_host_never_appends(live_bridge):
 
 
 @pytest.mark.parametrize("failure", ["fail_decompose", "ignore_decompose"])
-def test_failed_decomposition_keeps_the_source_and_reports_partial_edit(live_bridge, failure):
-    execute("mock." + failure + "=true")
+def test_failed_decomposition_is_taken_back(live_bridge, failure):
+    execute("mock." + failure + "=true; rp.timeline():AddTrack('video')")
+    out = insert(track=4)
+    assert not out["ok"] and out["start_frame"] == 86400
+    assert "check_before_retry" not in out and "scratch_timeline" not in out
+    # V2 was there before and stays; V3 and V4 were ours.
+    assert execute("return {rp.timeline():GetName(), rp.timeline():GetTrackCount('video'), "
+                   "rp.project():GetTimelineCount(), #rp.timeline().tracks.video[1]}") == ["Main", 2, 1, 2]
+
+
+@pytest.mark.parametrize("failure", ["fail_decompose", "ignore_decompose"])
+def test_an_insert_that_cannot_be_taken_back_keeps_its_source(live_bridge, failure):
+    execute("mock." + failure + "=true; getmetatable(rp.timeline()).DeleteClips=function() return false end")
     out = insert(track=2)
-    assert not out["ok"] and out["check_before_retry"] and out["start_frame"] == 86400
+    assert not out["ok"] and out["check_before_retry"] and "Inspect V2 at frame 86400" in out["error"]
     assert out["scratch_timeline"] == execute("return rp.project().timelines[2]:GetName()")
     assert not insert(track=2)["ok"]
     assert execute("return {rp.timeline():GetName(),#rp.timeline().tracks.video[2]}") == ["Main", 1]
+
+
+def test_an_unidentified_scratch_is_named_and_never_deleted(live_bridge):
+    """A pool that hands back the edit itself must not get the edit deleted."""
+    execute("getmetatable(rp.project():GetMediaPool()).CreateEmptyTimeline=function() return rp.timeline() end")
+    out = insert()
+    assert not out["ok"] and "identify" in out["error"] and out["scratch_timeline"]
+    assert execute("return {rp.project():GetTimelineCount(), rp.timeline():GetEndFrame()}") == [1, 86520]
+
+
+def test_tracks_added_before_a_failure_are_removed(live_bridge):
+    execute("""
+        local mt, added = getmetatable(rp.timeline()), 0
+        local add = mt.AddTrack
+        mt.AddTrack = function(self, kind) added = added + 1; return added < 3 and add(self, kind) end
+    """)
+    out = insert(track=4)
+    assert not out["ok"] and "add video track" in out["error"]
+    assert execute("return {rp.timeline():GetTrackCount('video'), rp.project():GetTimelineCount()}") == [1, 1]
+
+
+def test_wrong_template_name_offers_close_ones(live_bridge, monkeypatch):
+    rows = [{"name": n, "kind": "title"} for n in ("Lift Lower Third", "Digital Glitch Lower Third", "Glass")]
+    monkeypatch.setattr(mcp_server.fusion_templates, "templates", lambda kind=None: rows)
+    execute('mock.missing_template="Glitch Lower Third"')
+    out = insert("Glitch Lower Third")
+    assert not out["ok"] and out["similar"][0] == "Digital Glitch Lower Third"
+
+
+def test_a_placed_template_says_where_its_text_is(live_bridge, monkeypatch):
+    text = [{"input": "Input1", "of": "LargeText", "default": "SAMPLE"}]
+    monkeypatch.setattr(mcp_server.fusion_templates, "templates", lambda kind=None: [
+        {"name": "Glass", "kind": "title", "fusion_tool": "GlassGroup", "text_inputs": text}])
+    out = insert("Glass")
+    assert out["ok"] and out["fusion_tool"] == "GlassGroup" and out["text_inputs"] == text
 
 
 def test_never_inserts_on_main_when_the_scratch_switch_fails(live_bridge):
@@ -117,9 +163,10 @@ def test_wrong_append_is_never_decomposed(live_bridge):
           return append(self,rows)
         end
     """)
+    execute("getmetatable(rp.timeline().tracks.video[1][1]).DecomposeInPlace=function() mock.decomposed=true end")
     result = insert(duration=2)
-    assert result["check_before_retry"] and not result["ok"]
-    assert execute("return rp.timeline().tracks.video[2][1]:GetFusionCompCount()") == 0
+    assert not result["ok"] and execute("return mock.decomposed == nil")
+    assert execute("return {rp.timeline():GetTrackCount('video'), rp.project():GetTimelineCount()}") == [1, 1]
 
 
 def test_rounds_once_at_the_timeline_rate(live_bridge):
