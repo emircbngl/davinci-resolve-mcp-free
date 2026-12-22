@@ -54,6 +54,7 @@ item.GetFusionCompCount=val(1)
 item.GetFusionCompByIndex=function(_,i) mock.last_comp=i;return comp end
 item.GetUniqueId=val("clip-id")
 item.GetFusionCompNameList=val({"First","Second",__flags=1})
+item.comp=comp
 mock.item, mock.nodes, mock.pins, mock.values=item,nodes,pins,values
 """
 
@@ -149,11 +150,24 @@ def test_composition_choice_and_missing_clip(graph):
 
 def test_key_times_also_in_seconds_from_the_clip_start(graph):
     """The composition starts before a trimmed title; keyframe_fusion counts from the title."""
-    execute("mock.item.left = 24")
+    execute("mock.item.left, mock.item.path, mock.item.mpi = 24, nil, nil")
     pin = inspect(fusion_tool="Title", input="Keys")["inputs"][0]
     assert (pin["first_key"], pin["last_key"]) == (0, 12)
     assert (pin["first_key_seconds"], pin["last_key_seconds"]) == (-1, -.5)
     assert "first_key_seconds" not in inspect(fusion_tool="Title", input="Size")["inputs"][0]
+    # Since 21.2.1 the title has no left offset: its composition starts at the trimmed frame.
+    execute("""mock.resolve_21_2_2()
+        mock.item.comp.GetAttrs = function() return {COMPN_RenderStart = 6} end""")
+    pin = inspect(fusion_tool="Title", input="Keys")["inputs"][0]
+    assert (pin["first_key_seconds"], pin["last_key_seconds"]) == (-.25, .25)
+
+
+def test_a_template_group_comes_before_the_groups_inside_it(graph):
+    execute("""mock.nodes.g = {Name = "Whole", ID = "GroupOperator"}
+        mock.nodes.h = {Name = "A mask", ID = "GroupOperator", ParentTool = mock.nodes.g}""")
+    rows = [t for t in inspect()["tools"] if t["reg_id"] == "GroupOperator"]
+    assert rows[-1] == {"name": "A mask", "reg_id": "GroupOperator", "inside": "Whole"}
+    assert "Whole" in [t["name"] for t in rows[:-1]]
 
 
 def test_curves_are_left_out_of_the_node_list(graph):
@@ -176,7 +190,8 @@ def test_only_getters_are_called(graph):
             __index = function(_, key)
               local v = obj[key]
               -- A method the mock lacks counts too: the host may well have it.
-              if type(v) == "function" or (v == nil and key ~= "Name" and key ~= "ID") then
+              local field = key == "Name" or key == "ID" or key == "ParentTool"
+              if type(v) == "function" or (v == nil and not field) then
                 mock.calls[#mock.calls + 1] = key
               end
               if type(v) ~= "function" then return v end

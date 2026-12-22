@@ -81,7 +81,7 @@ function Item:SetLUT(node, path) self.lut = { node = node, path = path }; return
 function Item:GetTrackTypeAndIndex() return { self.track_type, self.track_index } end
 function Item:GetMediaPoolItem()
   if self.mpi then return self.mpi end
-  if self.comp then return nil end
+  if self.comp and not self.path then return nil end
   local item = self
   return { GetUniqueId = function() return "media of " .. tostring(item.path or item.name) end,
     GetClipProperty = function(_, key)
@@ -530,7 +530,7 @@ resolve = {
   MOTION_EST_USE_PROJECT = 400, RESIZE_FILTER_USE_PROJECT = 600, RESIZE_FILTER_LANCZOS = 610,
   GetProjectManager = function() return pm end,
   GetProductName = function() return "DaVinci Resolve" end,
-  GetVersionString = function() return "21.1.1" end,
+  GetVersionString = function() return mock.version end,
   GetCurrentPage = function(self) return self.page end,
   OpenPage = function(self, page) self.page = page; return true end,
 }
@@ -555,6 +555,7 @@ fusion = {
 -- Test hook: lets tests reach the mock's internals through the bridge.
 mock = {
   project = project,
+  version = "21.1.1", -- mock.resolve_21_2_2() switches to that version and its new methods
   media_info = {}, -- [path] = {fps = 30, frames = 90, audio = false, video = false}
   -- Put a dissolve across the cut between the first two clips of the current timeline.
   add_transition = function()
@@ -578,6 +579,32 @@ local function playhead_frame(tl)
   local h, mi, s, ff = (tl.playhead or ""):match("^(%d+):(%d+):(%d+)[:;](%d+)$")
   if not h then return tl.start, fps end
   return ((h * 60 + mi) * 60 + s) * math.floor(fps + 0.5) + ff, fps
+end
+
+-- Splines as measured on 21.2.0 Free: SetKeyFrames(keys, true) replaces the keys with
+-- exactly these; GetKeyFrames returns {[frame] = {value, RH = .., LH = ..}}. A spline plugged
+-- in where another one sits loses its first key to the first SetKeyFrames (21.2.2 Free).
+local function spline()
+  local s = { ID = "BezierSpline", keys = {} }
+  function s:SetKeyFrames(k, replace)
+    if replace then self.keys = {} end
+    for f, v in pairs(k) do self.keys[f] = { v[1], RH = v.RH, LH = v.LH } end
+    if self.replaced then
+      local first = math.huge
+      for f in pairs(self.keys) do first = math.min(first, f) end
+      self.keys[first], self.replaced = nil, nil
+    end
+    return true
+  end
+  function s:GetKeyFrames() return self.keys end
+  return s
+end
+local function plug(wires, key, value)
+  if wires[key] and type(value) == "table" and value.ID == "BezierSpline" then value.replaced = true end
+  wires[key] = value
+end
+local function connected(s)
+  return { GetConnectedOutput = function() return { GetTool = function() return s end } end }
 end
 
 function Timeline:InsertFusionTitleIntoTimeline(name)
@@ -614,21 +641,8 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
     end
     return list
   end
-  -- Splines as measured on 21.2.0 Free: SetKeyFrames(keys, true) replaces the keys with
-  -- exactly these; GetKeyFrames returns {[frame] = {value, RH = .., LH = ..}}.
-  local function spline()
-    local s = { ID = "BezierSpline", keys = {} }
-    function s:SetKeyFrames(k, replace)
-      if replace then self.keys = {} end
-      for f, v in pairs(k) do self.keys[f] = { v[1], RH = v.RH, LH = v.LH } end
-      return true
-    end
-    function s:GetKeyFrames() return self.keys end
-    return s
-  end
-  local function connected(s)
-    return { GetConnectedOutput = function() return { GetTool = function() return s end } end }
-  end
+  local wires = {}
+  setmetatable(tool, { __index = wires, __newindex = function(_, k, v) plug(wires, k, v) end })
   local comp = { FindTool = function(_, n) if n == "Template" then return tool end end,
     FindToolByID = function() return nil end, tool = tool }
   local media_out = { Name = "MediaOut1", ID = "MediaOut" }
@@ -685,6 +699,8 @@ function Timeline:CreateCompoundClip(items, opts)
   local mpi = Mpi.new((opts or {}).name or "Compound Clip")
   mpi.name, mpi.compound, mpi.audio, mpi.video, mpi.fps, mpi.frames = (opts or {}).name or "Compound Clip",
     true, false, true, fps, last - first
+  mpi.path = ""   -- a compound clip has no file
+  mpi.pieces, mpi.pieces_start = items, first
   table.insert(project.pool.current.clips, mpi)
   local doomed = {}
   for _, it in ipairs(items) do doomed[it] = true end
@@ -794,4 +810,243 @@ function Timeline:DeleteMarkerAtFrame(f)
   if not self.markers[f] then return false end
   self.markers[f] = nil
   return true
+end
+
+-- Resolve 21.2.2 Free --------------------------------------------------------------
+-- What 21.1 to 21.2.2 added and changed, as measured on 21.2.2 Free. A test that needs it
+-- calls mock.resolve_21_2_2(); without that the mock stays the older Resolve.
+mock.transitions = { simple = { ["Cross Dissolve"] = true, Push = true }, fusion = { Glitch = true },
+  ofx = { ["Burn Away"] = true }, audio = { ["Cross Fade +3 dB"] = true } }
+mock.effects = { video = { { category = "ofx", id = "Resolve FX/Resolve FX Blur/Gaussian Blur", name = "Gaussian Blur" },
+    { category = "ofx", id = "Resolve FX/Resolve FX Light/Glow", name = "Glow" },
+    { category = "fusion", id = "Fusion/Fusion Effects/Glow", name = "Glow" },
+    { category = "fusion", id = "Fusion/Fusion Effects/CCTV", name = "CCTV" } },
+  audio = { { category = "audio", id = "Audio FX/Fairlight FX/Chorus", name = "Chorus" } } }
+
+local function each_track(tl, fn)
+  for _, kind in ipairs({ "video", "audio", "subtitle" }) do
+    for i, track in ipairs(tl.tracks[kind]) do fn(track, kind, i) end
+  end
+end
+local function in_order(track) table.sort(track, function(a, b) return a.start < b.start end) end
+-- A piece [from, to) of a track is overwritten: clips lose it, are split by it or go.
+local function carve(track, from, to, keep)
+  for i = #track, 1, -1 do
+    local it = track[i]
+    if not keep[it] and it.start < to and it:GetEnd() > from then
+      if it.start < from and it:GetEnd() > to then
+        local tail = Item.new(it.name, to, it:GetEnd() - to, it.path, it.mpi)
+        tail.track_type, tail.track_index = it.track_type, it.track_index
+        table.insert(track, i + 1, tail)
+        it.dur = from - it.start
+      elseif it.start < from then it.dur = from - it.start
+      elseif it:GetEnd() > to then it.dur = it:GetEnd() - to; it.start = to
+      else table.remove(track, i) end
+    end
+  end
+end
+-- Lays a clip on the current timeline: mock.place("video", 1, "a", 0, 96, 24, 24), where the last
+-- two are the frames of source left before and after it.
+function mock.place(kind, index, name, at, dur, left, right)
+  local tl = project.current
+  while #tl.tracks[kind] < index do tl:AddTrack(kind) end
+  local it = Item.new(name, tl.start + at, dur, "/m/" .. name .. ".mov")
+  it.track_type, it.track_index, it.left, it.right = kind, index, left or 0, right or 0
+  table.insert(tl.tracks[kind][index], it)
+  in_order(tl.tracks[kind][index])
+  return it
+end
+-- Links two items, as a clip's picture and sound are.
+function mock.link(a, b) a.links, b.links = { b }, { a } end
+
+-- A Fusion tool whose inputs can be connected: tool.Size = spline, tool.Input = other.Output.
+local function fusion_tool(comp, name, id)
+  local t = { Name = name, ID = id, wires = {} }
+  t.Output = { GetTool = function() return t end }
+  function t:SetAttrs(a) self.Name = a.TOOLS_Name or self.Name end
+  function t:Delete()
+    for i, x in ipairs(comp.tools) do if x == t then table.remove(comp.tools, i) end end
+    for _, x in ipairs(comp.tools) do
+      for k, w in pairs(x.wires) do if w == t.Output then x.wires[k] = nil end end
+    end
+  end
+  comp.tools[#comp.tools + 1] = t
+  return setmetatable(t, {
+    __index = function(_, key)
+      if key == "ParentTool" then return nil end
+      return { GetConnectedOutput = function() return t.wires[key] end }
+    end,
+    __newindex = function(_, key, value) plug(t.wires, key, value) end,
+  })
+end
+
+function mock.resolve_21_2_2()
+  mock.version = "21.2.2.9"
+  -- Fusion titles have no offsets any more; the composition starts at the trimmed frame.
+  function Item:GetLeftOffset() if self.path or self.mpi then return self.left end end
+  function Item:GetRightOffset() if self.path or self.mpi then return self.right or 0 end end
+  function Item:GetLinkedItems() return self.links or {} end
+  function Item:GetCompoundClip()
+    if not (self.mpi and self.mpi.pieces) then return nil end
+    local mpi = self.mpi
+    return { GetStartFrame = function() return mpi.pieces_start end,
+      GetItemListInTrack = function(_, kind, i) return kind == "video" and i == 1 and mpi.pieces or {} end }
+  end
+  function Item:SetEnd(frame)
+    if mock.reject_template_length or frame <= self.start then return false end
+    for _, it in ipairs({ self, unpack(self.links or {}) }) do
+      it.right = (it.right or 0) + it:GetEnd() - frame
+      it.dur = frame - it.start
+    end
+    return true
+  end
+
+  -- Transitions: one per cut; centred it needs material on both sides and is shortened to it;
+  -- before the cut it is taken without any (and goes through black).
+  function Item:AddTransition(o)
+    local track = project.current.tracks[self.track_type][self.track_index]
+    if not (mock.transitions[o.category] or {})[o.type] or not o.alignment then return nil end
+    local edit, before, after = o.position == "start" and self.start or self:GetEnd(), nil, nil
+    for _, it in ipairs(track) do
+      if it.transition then
+        if it.start <= edit and it:GetEnd() >= edit then return nil end
+      elseif it:GetEnd() == edit then before = it
+      elseif it.start == edit then after = it end
+    end
+    local from, n = edit, o.duration
+    if o.alignment == "center" then
+      if not before then return nil end
+      n = math.min(n, 2 * math.min(before.right or 0, after and after.left or math.huge))
+      from = edit - math.floor(n / 2)
+    elseif o.alignment == "right" then
+      if before then n = math.min(n, before.right or 0) end
+    else
+      if not before then return nil end
+      from = edit - n
+    end
+    if n < 1 then return nil end
+    local t = Transition.new(from, n)
+    t.name, t.transition, t.track_type, t.track_index = o.type, true, self.track_type, self.track_index
+    t.about = { TransitionAlignment = o.alignment, TransitionCategory = o.category,
+      TransitionType = o.type, TransitionDuration = n }
+    track[#track + 1] = t
+    in_order(track)
+    return t
+  end
+  function Transition:GetProperty(key) local a = self.about or {}; if key then return a[key] end return a end
+
+  -- Speed. Offsets count in the clip's own (retimed) frames.
+  function Item:GetSpeed() return { Percentage = self.speed or 100, PitchCorrection = true } end
+  function Item:SetSpeed(o)
+    local tl = project.current
+    if tl:GetIsTrackLocked(self.track_type, self.track_index) then return false end
+    local f, stop = math.abs(o.Percentage) / math.abs(self.speed or 100), self:GetEnd()
+    local own = { [self] = true }
+    for _, l in ipairs(self.links or {}) do own[l] = true end
+    for it in pairs(own) do
+      it.speed = o.Percentage
+      if f > 0 then
+        local rest = (it.dur + (it.right or 0)) / f
+        local dur = o.RippleTimeline and it.dur / f or math.min(it.dur, rest)
+        it.left, it.dur, it.right = it.left / f, dur, rest - dur
+      end
+    end
+    local shift = self:GetEnd() - stop
+    if o.RippleTimeline and shift ~= 0 then
+      each_track(tl, function(track, kind, i)
+        if tl:GetIsTrackLocked(kind, i) then return end
+        if shift < 0 then carve(track, stop + shift, stop, own) else carve(track, stop, stop, own) end
+        for _, it in ipairs(track) do
+          if not own[it] then
+            if shift > 0 and it.start < stop and it:GetEnd() > stop then it.dur = stop - it.start -- split
+            elseif it.start >= stop then it.start = it.start + shift end
+          end
+        end
+        in_order(track)
+      end)
+    end
+    return true
+  end
+  function Item:GetFades() return { FadeIn = (self.fades or {}).FadeIn or 0, FadeOut = (self.fades or {}).FadeOut or 0 } end
+  function Item:SetFades(f)
+    if (f.FadeIn or 0) + (f.FadeOut or 0) > self.dur then return false end
+    self.fades = f
+    return true
+  end
+
+  -- Effects. An unknown id raises nothing and adds nothing.
+  resolve.GetEffectsList = function(_, kind) return mock.effects[kind] end
+  function Item:AddEffect(category, id)
+    if mock.refuse_effects then return nil end
+    for _, e in ipairs(mock.effects[self.track_type]) do
+      if e.category == category and e.id == id then
+        self.effects = self.effects or {}
+        table.insert(self.effects, { info = e, GetInfo = function() return e end, GetIsEnabled = function() return true end })
+        return self.effects[#self.effects]
+      end
+    end
+  end
+  function Item:GetEffects(category)
+    local out = {}
+    for _, e in ipairs(self.effects or {}) do if e.info.category == category then out[#out + 1] = e end end
+    return out
+  end
+  function Item:DeleteEffects(list)
+    for _, gone in ipairs(list) do
+      for i, e in ipairs(self.effects or {}) do if e == gone then table.remove(self.effects, i) end end
+    end
+    return true
+  end
+
+  -- Moving overwrites what is in the way, adds missing tracks, takes linked items along by the
+  -- same number of tracks, and drops a transition on a cut that is left.
+  function Timeline:MoveItems(items, to, linked)
+    mock.moves = (mock.moves or 0) + 1
+    local lead, group, seen = items[1], {}, {}
+    for _, it in ipairs(items) do
+      if it.start < lead.start then lead = it end
+      for _, x in ipairs({ it, unpack(linked and it.links or {}) }) do
+        if not seen[x] then seen[x] = true; group[#group + 1] = x end
+      end
+    end
+    local shift, step = (to.startFrame or lead.start) - lead.start, (to.trackIndex or lead.track_index) - lead.track_index
+    for _, it in ipairs(group) do
+      if it.track_index + step < 1 or it.start + shift < self.start
+          or self:GetIsTrackLocked(it.track_type, it.track_index) then return false end
+    end
+    for _, it in ipairs(group) do
+      local track = self.tracks[it.track_type][it.track_index]
+      for i = #track, 1, -1 do
+        local t = track[i]
+        if t == it or (t.transition and t.start < it:GetEnd() and t:GetEnd() > it:GetEnd()) then table.remove(track, i) end
+      end
+    end
+    for _, it in ipairs(group) do
+      it.start, it.track_index = it.start + shift, it.track_index + step
+      while #self.tracks[it.track_type] < it.track_index do self:AddTrack(it.track_type) end
+      local track = self.tracks[it.track_type][it.track_index]
+      carve(track, it.start, it:GetEnd(), seen)
+      track[#track + 1] = it
+      in_order(track)
+    end
+    return true
+  end
+
+  -- A video clip's own composition: it starts at 0 whatever the clip's place in its source.
+  function Item:AddFusionComp()
+    local comp = { tools = {}, start = 0 }
+    local input, output = fusion_tool(comp, "MediaIn1", "MediaIn"), fusion_tool(comp, "MediaOut1", "MediaOut")
+    output.Input = input.Output
+    function comp:GetToolList() return { __flags = 1, unpack(self.tools) } end
+    function comp:FindTool(name) for _, t in ipairs(self.tools) do if t.Name == name then return t end end end
+    function comp:FindToolByID(id) for _, t in ipairs(self.tools) do if t.ID == id then return t end end end
+    function comp:AddTool(id) return fusion_tool(self, id .. "1", id) end
+    function comp:BezierSpline() return spline() end
+    function comp:XYPath() return { ID = "XYPath", X = connected(spline()), Y = connected(spline()) } end
+    function comp:GetAttrs() return { COMPN_RenderStart = self.start } end
+    self.comp = comp
+    return comp
+  end
+  function Item:GetFusionCompNameList() return self.comp and { "Composition 1" } or {} end
+  function Item:DeleteFusionCompByName(name) if name == "Composition 1" then self.comp = nil end return true end
 end

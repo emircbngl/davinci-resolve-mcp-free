@@ -4,7 +4,7 @@ local target, refused = fusion_target(args.track, args.index, args.comp_index, a
                                       {{"GroupOperator", "MacroOperator"}, {"TextPlus", "MultiText"}})
 if not target then return refused end
 local tool = target.tool
-local result = {ok = false, item = target.item:GetName(), fusion_tool = tool.Name, reg_id = tool.ID}
+local result = {ok = false, item = target.name, fusion_tool = tool.Name, reg_id = tool.ID}
 
 -- Modifiers that hold a caption for the input they drive, and the input it sits in.
 local carriers = {StyledTextFollower = "Text", PublishText = "Value"}

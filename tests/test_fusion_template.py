@@ -187,3 +187,53 @@ def test_lua_error_restores_previous_page_and_timeline(live_bridge):
     assert not result["ok"] and "no generator" in result["error"]
     assert execute("return {rp.timeline():GetName(), resolve:GetCurrentPage(), "
                    "rp.project():GetTimelineCount()}") == ["Main", "deliver", 1]
+
+
+# --- fractional frame rates: SetSetting refuses them, so a copy of the edit is emptied ---
+
+@pytest.fixture
+def ntsc(live_bridge):
+    execute("""mock.reject_fractional_frame_rate = true
+        local tl = rp.timeline() tl.settings.timelineFrameRate = "29.97"
+        tl:AddTrack("subtitle") tl:SetTrackLock("video", 1, true) tl:SetTrackEnable("video", 1, false)""")
+    return execute(lua.snippet_get_state(include_clips=True))["current_timeline"]
+
+
+def test_a_fractional_rate_timeline_takes_a_template(ntsc):
+    out = insert(start=1, duration=2)
+    assert out["ok"] and out["fps"] == 29.97 and out["duration_frames"] == 60 and "scratch_timeline" not in out
+    after = execute(lua.snippet_get_state(include_clips=True))["current_timeline"]
+    assert after["clips"][:len(ntsc["clips"])] == ntsc["clips"] and after["name"] == ntsc["name"]
+    assert execute('return {rp.project():GetTimelineCount(), rp.timeline():GetIsTrackLocked("video", 1), '
+                   'rp.timeline():GetIsTrackEnabled("video", 1)}') == [1, True, False]
+
+
+def test_a_copy_that_cannot_be_emptied_is_never_used(ntsc):
+    execute("""local old = getmetatable(rp.timeline()).__index.DeleteClips
+        getmetatable(rp.timeline()).__index.DeleteClips = function(tl, ...) return false end""")
+    out = insert(start=1, duration=2)
+    assert not out["ok"] and "Could not empty the copied timeline" in out["error"]
+    assert execute(lua.snippet_get_state(include_clips=True))["current_timeline"]["clips"] == ntsc["clips"]
+    assert execute("return rp.project():GetTimelineCount()") == 1
+
+
+# --- add_title(editable=true) -------------------------------------------------------------
+
+def test_an_editable_title_is_one_item_of_any_length(live_bridge):
+    out = mcp_server.add_title("Uzun yazı", start_seconds=0, duration_seconds=3.5, size=.1, position=[.3, .2],
+                               animation="fade", editable=True, channel="bridge")
+    assert out["ok"] and out["editable"] and out["text_pieces"] == 1 and out["duration_seconds"] == 3.5
+    assert out["inputs"] == {"StyledText": "Uzun yazı", "Size": .1, "Center": [.3, .2]}
+    assert [k["value"] for k in out["animation"]["keys"]["Opacity1"]] == [0, 1, 1, 0]
+    item = 'rp.timeline().tracks.video[2][1]'
+    assert execute(f"return {{{item}:GetFusionCompCount(), {item}:GetMediaPoolItem() == nil, "
+                   f"{item}.comp.tool.inputs.StyledText}}") == [1, True, "Uzun yazı"]
+    again = mcp_server.set_fusion_inputs(index=0, track=2, channel="bridge",
+                                         inputs=[mcp_server.FusionInput(input="StyledText", text="Yeni")])
+    assert again["ok"] and again["inputs"][0]["previous"] == "Uzun yazı"
+
+
+def test_an_editable_title_checks_its_font_first(live_bridge):
+    out = mcp_server.add_title("x", start_seconds=0, duration_seconds=1, font="Nope Sans", editable=True,
+                               channel="bridge")
+    assert not out["ok"] and "similar_fonts" in out and execute("return rp.project():GetTimelineCount()") == 1

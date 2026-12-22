@@ -41,10 +41,27 @@ LIVE: dict[str, LiveCheck] = {
     "run_lua": _r20("bridge", "results and errors; `return _G` does not hang. print capture and "
                               "request globals were re-checked on 21.2.0 console, not on 20.3"),
     "get_resolve_state": _r20("bridge"),
-    "inspect_fusion": LiveCheck(
-        "21.2.1 Free", "macOS", "manual",
-        "generated Lua in the Console: paged nodes, two published captions, a multiline "
-        "generator label, a point and a spline connection with keys at frames 0 and 4"),
+    "inspect_fusion": LiveCheck("21.2.2 Free", "macOS", "console",
+                                "a lower third template (its group first, then what is inside), a "
+                                "title of add_title, a clip with a zoom of animate_clip"),
+    "insert_fusion_template": LiveCheck("21.2.2 Free", "macOS", "console",
+                                        "Digital Glitch, Drop In, Rise Fade, Outline Offset, Simple "
+                                        "Two Lines, Text+, the generator 3DLogo Left Right; on a 24 and a 29.97 fps "
+                                        "timeline, frame for frame; a wrong name leaves nothing behind"),
+    "set_fusion_inputs": LiveCheck("21.2.2 Free", "macOS", "console",
+                                   "Turkish names in five templates (letter-by-letter animation "
+                                   "kept), in a Text+ and in a title of add_title, seen in frames "
+                                   "and in a Deliver render"),
+    "set_transition": LiveCheck("21.2.2 Free", "macOS", "console",
+                                "Cross Dissolve and Push across a cut, Dip To Color at the start, "
+                                "Glitch (Fusion) at the end, all seen in Deliver renders; an audio "
+                                "cross fade; shortened, occupied, no material, unknown name, removed"),
+    "clip_effects": LiveCheck("21.2.2 Free", "macOS", "console",
+                              "list; Gaussian Blur added to two clips and taken off one. Studio-only "
+                              "effects were not tried"),
+    "move_clips": LiveCheck("21.2.2 Free", "macOS", "console",
+                            "later, to V2 with its sound to A2, back, two clips together; an "
+                            "occupied place refused"),
     "import_timeline": _r20("bridge", "FCPXML from export_fcpxml; paths with spaces, # and non-ASCII; "
                                       "with plan_id a 198-clip cut passes, a wrong frame rate is named"),
     "add_markers": _r20("bridge", "seconds and frames on a 24 fps timeline; a second marker on "
@@ -84,10 +101,6 @@ LIVE: dict[str, LiveCheck] = {
     "add_subtitles": _r20("bridge", "timelines starting at 0 and at 01:00:00:00; a plan's 176 "
                                     "captions, each within a frame of the file"),
     "add_title": _r20("bridge", "overlay above V1, the edit left alone"),
-    "insert_fusion_template": LiveCheck(
-        "21.2.1 Free", "macOS", "manual",
-        "generated Lua run in the Console: a title on V3 and a generator on V4, "
-        "60 frames each at 24 fps, native comps and pictures checked, occupied V3 refused"),
     "checkpoint": _r20("bridge", "save, list, restore, .drp backup"),
     "import_media": _r20("bridge", "bins, files already in the bin reused"),
     "append_clips": _r20("bridge", "new timeline, exact source ranges, 23.976 into 24, audio on "
@@ -147,9 +160,27 @@ LIVE_CONSOLE: dict[str, str] = {
     "render_status": "an empty queue; a job until it is complete",
 }
 
+# And on 21.2.2 Free (macOS), the same way.
+LIVE_21_2_2: dict[str, str] = {
+    "run_lua": "values, tables, errors",
+    "manage_timelines": "list, open",
+    "append_clips": "new timelines from source ranges, a phone clip among them",
+    "import_timeline": "a 29.97 fps timeline from FCPXML",
+    "timeline_frames": "titles, templates, transitions, effects, fades and moves",
+    "queue_render": "seven timelines rendered to H.264 MP4 and looked at",
+    "add_title": "editable=true: 7 s with slide_up, 15 s with pop, 3 s with fade at 29.97 fps, its words changed "
+                 "afterwards, seen in frames and in a Deliver render",
+    "keyframe_fusion": "Size and Center of a title of add_title, keyed twice",
+    "animate_clip": "fusion: a zoom on a test clip and on a sideways-tagged phone clip, seen in frames "
+                    "and in a Deliver render; changed twice, removed",
+    "set_clip_properties": "speed 200, 50 and -100 %, with and without ripple; fades on picture and "
+                           "sound, one longer than its clip refused",
+}
+
+LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
+
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
-    "set_fusion_inputs": "new in 0.7.0",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
@@ -161,7 +192,7 @@ UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Py
             "measured with Python on 21.0.4). On Resolve 21.2.0 Free (macOS) the maintainers "
             "measured that the bridge cannot start (the Scripts menu starts nothing; the "
             "Console's Lua has no file access); the tools marked \"Console window\" were run "
-            "there through the console channel, the others not yet. Users report the bridge "
+            "there or on 21.2.2 Free through the console channel, the others not yet. Users report the bridge "
             "starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and "
             "Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand. A Console probe on "
             "21.2.0 Free printed, tab-separated, `nil	nil	table	nil	nil	userdata	nil	"
@@ -178,8 +209,9 @@ def entry(name: str) -> dict[str, Any] | None:
     if not check:
         return None
     out = asdict(check)
-    if name in LIVE_CONSOLE:
-        out["also"] = [asdict(LiveCheck("21.2.0 Free", "macOS", "console", LIVE_CONSOLE[name]))]
+    also = [asdict(LiveCheck(version, "macOS", "console", runs[name])) for version, runs in LATER if name in runs]
+    if also:
+        out["also"] = also
     return out
 
 
@@ -206,9 +238,10 @@ def markdown_table(tools: dict[str, dict[str, Any]]) -> str:
         if check:
             ran = f"✅ {check.resolve}, {check.os} ({_CHANNEL_LABEL.get(check.channel, check.channel)})"
             covered = check.scope
-            if name in LIVE_CONSOLE:
-                ran += "<br>✅ 21.2.0 Free, macOS (Console window)"
-                covered += f"<br>21.2.0: {LIVE_CONSOLE[name]}"
+            for version, runs in LATER:
+                if name in runs:
+                    ran += f"<br>✅ {version}, macOS (Console window)"
+                    covered += f"<br>{version.split()[0]}: {runs[name]}"
         else:
             ran, covered = "not yet", NOT_YET.get(name, "")
         rows.append(f"| `{name}` | {via} | {ran} | {covered} |")

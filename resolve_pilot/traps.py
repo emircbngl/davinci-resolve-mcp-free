@@ -351,6 +351,96 @@ TRAPS: tuple[Trap, ...] = (
         tools=("append_clips", "run_lua"),
         lua_methods=("SetSetting",),
     ),
+    Trap(
+        id="ripple-delete-silence-deletes-clip",
+        title="RippleDeleteSilence deletes the whole clip",
+        symptom="The call returns true and the clip is gone, speech included.",
+        cause="On Resolve Free it takes the first clip away whole, at every threshold and with "
+              "the default options, for real speech too. AnalyzeAudioLevels returns nothing.",
+        handling="There is no tool for it. Cut silence before the timeline is built: scan_speech, "
+                 "then plan_from_transcript with max_pause_seconds.",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("run_lua",),
+        lua_methods=("RippleDeleteSilence",),
+    ),
+    Trap(
+        id="moving-clips-overwrites",
+        title="SetPosition and MoveItems overwrite what is in the way",
+        symptom="A clip that was moved onto another one cuts it short or removes it, without an error.",
+        cause="Both calls are overwrite edits. Linked sound changes tracks by the same number as the "
+              "picture, so V1 to V2 also moves A1 to A2.",
+        handling="move_clips checks every destination first, the linked sound's too, and refuses with "
+                 "`occupied_by`.",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("move_clips", "run_lua"),
+        lua_methods=("SetPosition", "MoveItems"),
+    ),
+    Trap(
+        id="ripple-speed-cuts-spanning-clips",
+        title="SetSpeed with RippleTimeline cuts clips on other tracks",
+        symptom="After a speed change a music bed or title lying across the clip is shorter or in two.",
+        cause="The ripple closes or opens the gap on every unlocked track. Without ripple a faster "
+              "clip runs on into source material that was trimmed away.",
+        handling="set_clip_properties leaves the rest alone unless ripple=true, trims a faster clip to "
+                 "the part it showed, and counts the clips a ripple cut in `others_cut`. Lock the "
+                 "music's track first.",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("set_clip_properties", "run_lua"),
+        lua_methods=("SetSpeed",),
+    ),
+    Trap(
+        id="transition-without-handles-goes-black",
+        title="A transition without spare material dips to black",
+        symptom="A dissolve between two clips darkens at the cut, or AddTransition returns nil.",
+        cause="Both clips play during a transition. With no source left beyond the cut, alignment "
+              "'center' is refused and 'left' is accepted but goes through black.",
+        handling="set_transition looks at both sides, moves or shortens the transition to what there "
+                 "is, and refuses when there is nothing.",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("set_transition", "run_lua"),
+        lua_methods=("AddTransition",),
+    ),
+    Trap(
+        id="fusion-on-video-clips-needs-21-2-2",
+        title="Fusion changes by script on a video clip render only from 21.2.2 on",
+        symptom="Keys on a video clip's composition read back correctly, but the picture never moves.",
+        cause="Resolve Free 21.2.0 stores them and does not render them; 21.2.2 does, on the "
+              "timeline and in Deliver.",
+        handling="animate_clip(mode='fusion'), keyframe_fusion and set_fusion_inputs refuse video clips "
+                 "before 21.2.2; mode='render' works on every version.",
+        source="measured",
+        measured_on="Resolve 21.2.0 and 21.2.2 Free (macOS)",
+        tools=("animate_clip", "keyframe_fusion", "set_fusion_inputs", "run_lua"),
+        lua_methods=("AddFusionComp",),
+    ),
+    Trap(
+        id="second-curve-loses-first-key",
+        title="Keying an input a second time loses its first key",
+        symptom="After animating an animated Fusion input again, the first keyframe is missing.",
+        cause="A new BezierSpline put in the place of a connected one drops its first key at the "
+              "first SetKeyFrames.",
+        handling="keyframe_fusion and animate_clip take the old curve off first (tool.Input = nil).",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("keyframe_fusion", "animate_clip", "run_lua"),
+        lua_methods=("BezierSpline",),
+    ),
+    Trap(
+        id="title-left-offset-missing",
+        title="GetLeftOffset returns nothing for Fusion titles",
+        symptom="tostring(item:GetLeftOffset()) raises an error on a title or template.",
+        cause="On 21.2.2 titles have no left offset. Their composition starts at the trimmed "
+              "frame instead (COMPN_RenderStart).",
+        handling="The Fusion tools count seconds from the title's visible start either way.",
+        source="measured",
+        measured_on="Resolve 21.2.2 Free (macOS)",
+        tools=("keyframe_fusion", "inspect_fusion", "run_lua"),
+        lua_methods=("GetLeftOffset",),
+    ),
 )
 
 _BY_ID = {t.id: t for t in TRAPS}

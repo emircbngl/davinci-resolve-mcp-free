@@ -169,11 +169,52 @@ local function clip_items(tl, kind, index)
 end
 """
 
-# A tool in the Fusion composition of a title or Fusion clip on the timeline: `target` is
-# {item, comp, tool}, or nil with a result that says what there is to choose from. Without a
-# tool name the first type list in `prefer` with exactly one match decides. Video clips are
-# refused: Resolve Free 21.2.0 stores script-made Fusion changes on them but never renders them.
-_FUSION_TARGET = """\
+# since(21, 2, 2): is this Resolve that version or later?
+_SINCE = """\
+local function since(...)
+  local parts = {}
+  for n in (resolve:GetVersionString() or ""):gmatch("%d+") do parts[#parts + 1] = tonumber(n) end
+  for i, want in ipairs({...}) do
+    local have = parts[i] or 0
+    if have ~= want then return have > want end
+  end
+  return true
+end
+"""
+
+# The composition frame under a clip's first frame. For titles and Fusion clips GetLeftOffset
+# gives it up to 21.2.0 and returns nothing since 21.2.1, where the composition starts at the
+# trimmed frame itself (RenderStart 24 after a trim of 24). On a video clip the left offset
+# counts in the source instead: 24 while its new composition starts at 0 (21.2.2 Free).
+_COMP_OFFSET = """\
+local function comp_offset(it, comp)
+  if not it:GetMediaPoolItem() then
+    local ok, left = pcall(function() return (it:GetLeftOffset()) end)
+    if ok and type(left) == "number" then return left end
+  end
+  local fine, attrs = pcall(function() return comp:GetAttrs() end)
+  return fine and type(attrs) == "table" and tonumber(attrs.COMPN_RenderStart) or 0
+end
+-- The one title inside a compound clip and how many of its frames lie before the clip's
+-- first frame; or nil and the number of pieces.
+local function compound_piece(it)
+  if type(it.GetCompoundClip) ~= "function" then return nil, 0 end
+  local compound = it:GetCompoundClip()
+  local inner = compound and compound:GetItemListInTrack("video", 1) or {}
+  if #inner ~= 1 then return nil, #inner end
+  return inner[1], (it:GetLeftOffset() or 0) - (inner[1]:GetStart() - compound:GetStartFrame())
+end
+"""
+
+# A tool in the Fusion composition of a clip on the timeline: `target` is {item, comp, tool},
+# plus the clip's `duration` and the composition frame under its first frame (`offset`),
+# or nil with a result that says what there is to choose from. Without a tool name the first
+# type list in `prefer` with exactly one match decides, among the tools that sit in no group:
+# a template's group holds dozens of tools, further groups included.
+# Video clips are refused before 21.2.2: Resolve Free 21.2.0 stores script-made Fusion changes
+# on them but never renders them, 21.2.2 does. A title that add_title wrapped in a compound clip
+# can be reached since 21.2.2 (GetCompoundClip); longer ones are made of several pieces there.
+_FUSION_TARGET = _SINCE + _COMP_OFFSET + """\
 local curve_types = {BezierSpline = true, XYPath = true, PolyPath = true}
 local function fusion_target(track, index, comp_index, want_tool, prefer)
   local items = clip_items(timeline, "video", track)
@@ -181,49 +222,73 @@ local function fusion_target(track, index, comp_index, want_tool, prefer)
   if not it then
     return nil, {ok = false, error = "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. ")"}
   end
+  local name = it:GetName()
   local mpi = it:GetMediaPoolItem()
   local path = mpi and mpi:GetClipProperty("File Path")
-  if path and path ~= "" then
-    return nil, {ok = false, error = "'" .. it:GetName() .. "' is a video clip: Resolve Free does not render "
+  if path and path ~= "" and not since(21, 2, 2) then
+    return nil, {ok = false, error = "'" .. name .. "' is a video clip: Resolve Free before 21.2.2 does not render "
       .. "Fusion changes made by script on video clips. animate_clip moves a clip; this is for titles and Fusion clips."}
   end
-  local count = it:GetFusionCompCount() or 0
+  local count, duration, before = it:GetFusionCompCount() or 0, it:GetDuration(), 0
+  if count == 0 and mpi then
+    local inner, more = compound_piece(it)
+    if inner then
+      it, before = inner, more
+      count = it:GetFusionCompCount() or 0
+    elseif more > 1 then
+      return nil, {ok = false, error = "'" .. name .. "' is a compound clip made of " .. more .. " pieces: "
+        .. "place it again with add_title(editable=true) to change it as one title"}
+    end
+  end
+  if count == 0 and path and path ~= "" then
+    return nil, {ok = false, error = "'" .. name .. "' is a video clip without a Fusion composition: "
+      .. "animate_clip(mode='fusion') moves it."}
+  end
   if count == 0 then
-    return nil, {ok = false, error = "'" .. it:GetName() .. "' has no Fusion composition the API can reach "
-      .. "(add_title's titles are compound clips; insert_fusion_template places an editable one)."}
+    return nil, {ok = false, error = "'" .. name .. "' has no Fusion composition the API can reach. Titles of "
+      .. "add_title are compound clips, which open up from Resolve 21.2.2 on; insert_fusion_template places an editable one."}
   end
   if (count > 1 and not comp_index) or (comp_index or 1) > count then
     local names, list = it:GetFusionCompNameList() or {}, {}
     for i = 1, count do list[i] = {comp_index = i, name = names[i]} end
-    return nil, {ok = false, error = "'" .. it:GetName() .. "' has " .. count .. " composition(s): choose comp_index",
+    return nil, {ok = false, error = "'" .. name .. "' has " .. count .. " composition(s): choose comp_index",
       compositions = list}
   end
   local comp = it:GetFusionCompByIndex(comp_index or 1)
-  if not comp then return nil, {ok = false, error = "Cannot open the composition of '" .. it:GetName() .. "'"} end
-  local tools, by_type, tool = {}, {}, nil
+  if not comp then return nil, {ok = false, error = "Cannot open the composition of '" .. name .. "'"} end
+  local target = {item = it, name = name, comp = comp, duration = duration, offset = comp_offset(it, comp) + before}
+  local outer, inside, by_type = {}, {}, {}
   for key, t in pairs(comp:GetToolList(false) or {}) do
     if key ~= "__flags" then
-      if not curve_types[t.ID] then tools[#tools + 1] = t.Name .. " (" .. t.ID .. ")" end
-      by_type[t.ID] = by_type[t.ID] or {}
-      table.insert(by_type[t.ID], t)
-      if want_tool and t.Name == want_tool then tool = t end
+      local list = t.ParentTool and inside or outer
+      if not curve_types[t.ID] then list[#list + 1] = t.Name .. " (" .. t.ID .. ")" end
+      if not t.ParentTool then
+        by_type[t.ID] = by_type[t.ID] or {}
+        table.insert(by_type[t.ID], t)
+      end
+      if want_tool and t.Name == want_tool then target.tool = t end
     end
   end
-  table.sort(tools)
+  table.sort(outer); table.sort(inside)
+  local tools = {}   -- the first 40, those in no group first
+  for _, list in ipairs({outer, inside}) do
+    for _, n in ipairs(list) do if #tools < 40 then tools[#tools + 1] = n end end
+  end
   if want_tool then
-    if tool then return {item = it, comp = comp, tool = tool} end
-    return nil, {ok = false, error = "no tool '" .. want_tool .. "' in the composition", tools = tools}
+    if target.tool then return target end
+    return nil, {ok = false, error = "no tool '" .. want_tool .. "' in the composition", tools = tools,
+      tool_count = #outer + #inside}
   end
   for _, types in ipairs(prefer) do
     local found = {}
     for _, id in ipairs(types) do
       for _, t in ipairs(by_type[id] or {}) do found[#found + 1] = t end
     end
-    if #found == 1 then return {item = it, comp = comp, tool = found[1]} end
+    if #found == 1 then target.tool = found[1] return target end
     if #found > 1 then break end
   end
   return nil, {ok = false, error = "name the tool with fusion_tool: the composition has no single one to pick",
-    tools = tools}
+    tools = tools, tool_count = #outer + #inside}
 end
 """
 
@@ -471,11 +536,169 @@ def snippet_insert_fusion_template(
                                          or not math.isfinite(duration_seconds)
                                          or duration_seconds <= 0):
         raise ValueError("duration_seconds must be finite and positive")
-    args = dict(name=template_name, kind=kind, start=start_seconds, duration=duration_seconds,
-                track=track)
-    script = Path(__file__).with_name("insert_fusion_template.lua").read_text(encoding="utf-8")
-    return ("-- resolve-pilot: insert_fusion_template\n" + _TIMELINE_PREAMBLE + _TIMELINE_FPS
-            + _CLIP_ITEMS + f"local args = {to_lua(args)}\n" + script)
+    return _template_script("insert_fusion_template", template_name, kind, start_seconds,
+                            duration_seconds, track, "local prepare\n")
+
+
+def _script(name: str, args: dict[str, Any], *parts: str) -> str:
+    """`<name>.lua` next to this file, after the shared parts it uses and its `args`."""
+    body = Path(__file__).with_name(f"{name}.lua").read_text(encoding="utf-8")
+    return "".join(parts) + f"local args = {to_lua(args)}\n" + body
+
+
+def _template_script(title: str, name: str, kind: str, start: float, duration: float | None,
+                     track: int | None, prepare: str) -> str:
+    """insert_fusion_template.lua; `prepare` declares what is done to the new item (or nil)
+    before it goes to the edit."""
+    return _script("insert_fusion_template",
+                   dict(name=name, kind=kind, start=start, duration=duration, track=track),
+                   f"-- resolve-pilot: {title}\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS, _CLIP_ITEMS, prepare)
+
+
+# add_title's Lua for the look of a title: check_font, style_title, animate_title. They read the
+# locals text's caller sets: inputs, center, want_font, want_style, anim, anim_s.
+_TITLE_FN = """\
+-- check font + style against what Fusion can load before building anything
+local font_style, font_unchecked
+local function check_font()
+  if want_font then
+    local fu = fusion or resolve:Fusion()
+    local fm = fu and fu.FontManager
+    local ok, fl = false, nil
+    if fm then ok, fl = pcall(function() return fm:GetFontList() end) end
+    if ok and type(fl) == "table" then
+      local styles = fl[want_font]
+      if not styles then
+        local lower, last, near = want_font:lower(), want_font:match("(%S+)$"), {}
+        for fam in pairs(fl) do
+          local f = fam:lower()
+          if f:find(lower, 1, true) or lower:find(f, 1, true) then near[#near + 1] = fam end
+        end
+        if #near == 0 and last then
+          for fam in pairs(fl) do if fam:match("(%S+)$") == last then near[#near + 1] = fam end end
+        end
+        table.sort(near)
+        return {ok = false, error = "Fusion has no font family '" .. want_font .. "'", similar_fonts = near}
+      end
+      local names = {}
+      for s in pairs(styles) do names[#names + 1] = s end
+      table.sort(names)
+      if want_style then
+        if not styles[want_style] then
+          return {ok = false, error = "font '" .. want_font .. "' has no style '" .. want_style .. "'",
+            styles = names}
+        end
+        font_style = want_style
+      else
+        for _, s in ipairs({"Regular", "Medium", "Book", "Normal", "W3", "W4", "Semibold", "Demibold",
+            "Bold", "Light"}) do
+          if not font_style and styles[s] then font_style = s end
+        end
+        font_style = font_style or names[1]
+      end
+    else
+      font_style, font_unchecked = want_style, true -- no FontManager to ask: trust the caller
+    end
+  end
+end
+-- words and look of one Text+; the first one's values are read back into set_inputs
+local set_inputs = {}
+local function style_title(it, is_first)
+  local comp = it:GetFusionCompByIndex(1)
+  local tool = comp and (comp:FindTool("Template") or comp:FindToolByID("TextPlus"))
+  if tool then
+    for k, v in pairs(inputs) do tool:SetInput(k, v) end
+    if center then tool:SetInput("Center", center) end
+    -- Font first: Style is read within the current family
+    if want_font then tool:SetInput("Font", want_font) end
+    if font_style then tool:SetInput("Style", font_style) end
+    if is_first then
+      for k in pairs(inputs) do set_inputs[k] = tool:GetInput(k) end
+      if want_font then set_inputs.Font, set_inputs.Style = tool:GetInput("Font"), tool:GetInput("Style") end
+      if center then
+        local c = tool:GetInput("Center")
+        set_inputs.Center = type(c) == "table" and {c[1], c[2]} or c
+      end
+    end
+  end
+end
+-- keys over the whole title, `need` frames long, that `items` (one or more Text+) make up
+local function animate_title(items, need, sfps)
+  if not anim then return nil end
+  -- frames are title frames from 0; each piece gets the keys shifted to its own start
+  local last = need - 1
+  local a = math.max(1, math.min(math.floor(anim_s * sfps + 0.5), math.floor(last / 2)))
+  local first_tool = items[1]:GetFusionCompByIndex(1):FindTool("Template")
+  local size0 = tonumber(first_tool:GetInput("Size")) or 0.08
+  local c0 = first_tool:GetInput("Center")
+  local cx, cy = 0.5, 0.5
+  if type(c0) == "table" then cx, cy = c0[1] or 0.5, c0[2] or 0.5 end
+  local out_keys = {{last - a, 1}, {last, 0}}
+  local plan = {}  -- input -> list of {frame, value, RH, LH}
+  if anim == "fade" or anim == "slide_up" then
+    plan.Opacity1 = {{0, 0, {a / 3, 1}}, {a, 1}, out_keys[1], out_keys[2]}
+  elseif anim == "pop" then
+    plan.Opacity1 = {{0, 0}, {math.max(1, math.floor(a / 2)), 1}, out_keys[1], out_keys[2]}
+    plan.Size = {{0, 0, {a / 3, 1.8 * size0}}, {a, size0, nil, {-a / 3, 0}}}
+  else  -- typewriter
+    plan.Opacity1 = {{0, 1}, out_keys[1], out_keys[2]}
+    plan.End = {{0, 0}, {a, 1}}
+  end
+  if anim == "slide_up" then plan.CenterY = {{0, cy - 0.08, {a / 3, 0.08}}, {a, cy}} end
+  local read, animated = {}, 0
+  local offset = 0
+  for _, it in ipairs(items) do
+    local d = it:GetDuration()
+    if offset <= a or offset + d - 1 >= last - a then
+      animated = animated + 1
+      local comp = it:GetFusionCompByIndex(1)
+      local tool = comp:FindTool("Template") or comp:FindToolByID("TextPlus")
+      local splines = {}
+      for input, keys in pairs(plan) do
+        local t = {}
+        for _, k in ipairs(keys) do t[k[1] - offset] = {k[2], RH = k[3], LH = k[4]} end
+        local spline
+        if input == "CenterY" then
+          local path = comp:XYPath()
+          tool.Center = path
+          local xs = path.X:GetConnectedOutput():GetTool()
+          spline = path.Y:GetConnectedOutput():GetTool()
+          xs:SetKeyFrames({[0] = {cx}}, true)
+        else
+          spline = comp:BezierSpline()
+          tool[input] = spline
+        end
+        spline:SetKeyFrames(t, true)
+        splines[input == "CenterY" and "Center.Y" or input] = spline
+      end
+      for input, spline in pairs(splines) do
+        local rows = read[input] or {}
+        for f, k in pairs(spline:GetKeyFrames() or {}) do
+          local g = f + offset
+          if g >= 0 and g <= last then rows[g] = k[1] end
+        end
+        read[input] = rows
+      end
+    end
+    offset = offset + d
+  end
+  local keys = {}
+  for input, rows in pairs(read) do
+    local list = {}
+    for g, v in pairs(rows) do list[#list + 1] = {seconds = g / sfps, value = v} end
+    table.sort(list, function(x, y) return x.seconds < y.seconds end)
+    keys[input] = list
+  end
+  return {kind = anim, in_seconds = a / sfps, out_seconds = a / sfps, pieces_animated = animated, keys = keys}
+end
+local function font_warnings()
+  if not font_unchecked then return nil end
+  -- the title is built, but the Semibold trap may still be open: say so
+  return {"Fusion's FontManager could not be asked, so font '" .. want_font .. "' with style '"
+    .. tostring(set_inputs.Style) .. "' was not checked. If renders fail with \\"Font Not Found\\", "
+    .. "call add_title again with a style this font has."}
+end
+"""
 
 
 # add_title's animations: the way in on the first piece, a fade out on the last.
@@ -495,6 +718,7 @@ def snippet_add_title(
     style: str | None = None,
     animation: str | None = None,
     animation_seconds: float = 0.5,
+    editable: bool = False,
 ) -> str:
     """Overlay a Text+ title on the current timeline without touching other clips.
 
@@ -514,6 +738,9 @@ def snippet_add_title(
     and SetKeyFrames(keys, true): AddModifier also keys the comp's current time
     (measured on 21.2.0 Free). Text+ keyframes reach the picture there; read back with
     GetKeyFrames.
+
+    `editable` (Resolve 21.2.1+) places one Text+ of the full length straight on the track,
+    the way insert_fusion_template does, instead of a compound clip.
     """
     if not text:
         raise ValueError("text must not be empty")
@@ -543,52 +770,25 @@ def snippet_add_title(
         if len(position) != 2 or any(not 0 <= v <= 1 for v in position):
             raise ValueError("position is [x, y] in 0-1, origin bottom-left (0.5, 0.5 = centre)")
         center = [float(position[0]), float(position[1])]
-    return f"""-- resolve-pilot: add_title
-{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_TIMECODE_FN}local text, start_s, dur_s = {to_lua(text)}, {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}
-local want_track, inputs, center = {to_lua(int(track) if track else None)}, {to_lua(inputs)}, {to_lua(center)}
+    look = f"""local inputs, center = {to_lua(inputs)}, {to_lua(center)}
 local want_font, want_style = {to_lua(font)}, {to_lua(style)}
 local anim, anim_s = {to_lua(animation)}, {to_lua(float(animation_seconds))}
--- check font + style against what Fusion can load before building anything
-local font_style, font_unchecked
-if want_font then
-  local fu = fusion or resolve:Fusion()
-  local fm = fu and fu.FontManager
-  local ok, fl = false, nil
-  if fm then ok, fl = pcall(function() return fm:GetFontList() end) end
-  if ok and type(fl) == "table" then
-    local styles = fl[want_font]
-    if not styles then
-      local lower, last, near = want_font:lower(), want_font:match("(%S+)$"), {{}}
-      for fam in pairs(fl) do
-        local f = fam:lower()
-        if f:find(lower, 1, true) or lower:find(f, 1, true) then near[#near + 1] = fam end
-      end
-      if #near == 0 and last then
-        for fam in pairs(fl) do if fam:match("(%S+)$") == last then near[#near + 1] = fam end end
-      end
-      table.sort(near)
-      return {{ok = false, error = "Fusion has no font family '" .. want_font .. "'", similar_fonts = near}}
-    end
-    local names = {{}}
-    for s in pairs(styles) do names[#names + 1] = s end
-    table.sort(names)
-    if want_style then
-      if not styles[want_style] then
-        return {{ok = false, error = "font '" .. want_font .. "' has no style '" .. want_style .. "'",
-          styles = names}}
-      end
-      font_style = want_style
-    else
-      for _, s in ipairs({{"Regular", "Medium", "Book", "Normal", "W3", "W4", "Semibold", "Demibold",
-          "Bold", "Light"}}) do
-        if not font_style and styles[s] then font_style = s end
-      end
-      font_style = font_style or names[1]
-    end
-  else
-    font_style, font_unchecked = want_style, true -- no FontManager to ask: trust the caller
-  end
+{_TITLE_FN}"""
+    if editable:
+        return _template_script("add_title", "Text+", "title", start_seconds, duration_seconds, track, look + """\
+local refused = check_font()
+if refused then return refused end
+local function prepare(source, length)
+  style_title(source, true)
+  return {inputs = set_inputs, animation = animate_title({source}, length, fps), text_pieces = 1,
+          editable = true, warnings = font_warnings()}
 end
+""")
+    return f"""-- resolve-pilot: add_title
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_TIMECODE_FN}local text, start_s, dur_s = {to_lua(text)}, {to_lua(float(start_seconds))}, {to_lua(float(duration_seconds))}
+local want_track = {to_lua(int(track) if track else None)}
+{look}local refused = check_font()
+if refused then return refused end
 local mp = project:GetMediaPool()
 local target = timeline
 local tstart = target:GetStartFrame()
@@ -607,28 +807,12 @@ project:SetCurrentTimeline(scratch)
 local sfps = tonumber(scratch:GetSetting("timelineFrameRate")) or fps
 local sdf = tostring(scratch:GetSetting("timelineDropFrameTimecode")) == "1"
 local need = math.max(1, math.floor(dur_s * sfps + 0.5))
-local items, total, set_inputs = {{}}, 0, {{}}
+local items, total = {{}}, 0
 scratch:SetCurrentTimecode(scratch:GetStartTimecode())
 while total < need and #items < 120 do
   local it = scratch:InsertFusionTitleIntoTimeline("Text+")
   if not it then break end
-  local comp = it:GetFusionCompByIndex(1)
-  local tool = comp and (comp:FindTool("Template") or comp:FindToolByID("TextPlus"))
-  if tool then
-    for k, v in pairs(inputs) do tool:SetInput(k, v) end
-    if center then tool:SetInput("Center", center) end
-    -- Font first: Style is read within the current family
-    if want_font then tool:SetInput("Font", want_font) end
-    if font_style then tool:SetInput("Style", font_style) end
-    if #items == 0 then
-      for k in pairs(inputs) do set_inputs[k] = tool:GetInput(k) end
-      if want_font then set_inputs.Font, set_inputs.Style = tool:GetInput("Font"), tool:GetInput("Style") end
-      if center then
-        local c = tool:GetInput("Center")
-        set_inputs.Center = type(c) == "table" and {{c[1], c[2]}} or c
-      end
-    end
-  end
+  style_title(it, #items == 0)
   items[#items + 1] = it
   total = total + it:GetDuration()
   scratch:SetCurrentTimecode(frames_to_tc(scratch:GetEndFrame(), sfps, sdf))
@@ -637,74 +821,7 @@ if #items == 0 then
   mp:DeleteTimelines({{scratch}})
   return finish({{ok = false, error = "Resolve did not insert a Text+ title (is the Fusion title available?)"}})
 end
-local anim_info
-if anim then
-  -- frames are title frames from 0; each piece gets the keys shifted to its own start
-  local last = need - 1
-  local a = math.max(1, math.min(math.floor(anim_s * sfps + 0.5), math.floor(last / 2)))
-  local first_tool = items[1]:GetFusionCompByIndex(1):FindTool("Template")
-  local size0 = tonumber(first_tool:GetInput("Size")) or 0.08
-  local c0 = first_tool:GetInput("Center")
-  local cx, cy = 0.5, 0.5
-  if type(c0) == "table" then cx, cy = c0[1] or 0.5, c0[2] or 0.5 end
-  local out_keys = {{{{last - a, 1}}, {{last, 0}}}}
-  local plan = {{}}  -- input -> list of {{frame, value, RH, LH}}
-  if anim == "fade" or anim == "slide_up" then
-    plan.Opacity1 = {{{{0, 0, {{a / 3, 1}}}}, {{a, 1}}, out_keys[1], out_keys[2]}}
-  elseif anim == "pop" then
-    plan.Opacity1 = {{{{0, 0}}, {{math.max(1, math.floor(a / 2)), 1}}, out_keys[1], out_keys[2]}}
-    plan.Size = {{{{0, 0, {{a / 3, 1.8 * size0}}}}, {{a, size0, nil, {{-a / 3, 0}}}}}}
-  else  -- typewriter
-    plan.Opacity1 = {{{{0, 1}}, out_keys[1], out_keys[2]}}
-    plan.End = {{{{0, 0}}, {{a, 1}}}}
-  end
-  if anim == "slide_up" then plan.CenterY = {{{{0, cy - 0.08, {{a / 3, 0.08}}}}, {{a, cy}}}} end
-  local read, animated = {{}}, 0
-  local offset = 0
-  for _, it in ipairs(items) do
-    local d = it:GetDuration()
-    if offset <= a or offset + d - 1 >= last - a then
-      animated = animated + 1
-      local comp = it:GetFusionCompByIndex(1)
-      local tool = comp:FindTool("Template") or comp:FindToolByID("TextPlus")
-      local splines = {{}}
-      for input, keys in pairs(plan) do
-        local t = {{}}
-        for _, k in ipairs(keys) do t[k[1] - offset] = {{k[2], RH = k[3], LH = k[4]}} end
-        local spline
-        if input == "CenterY" then
-          local path = comp:XYPath()
-          tool.Center = path
-          local xs = path.X:GetConnectedOutput():GetTool()
-          spline = path.Y:GetConnectedOutput():GetTool()
-          xs:SetKeyFrames({{[0] = {{cx}}}}, true)
-        else
-          spline = comp:BezierSpline()
-          tool[input] = spline
-        end
-        spline:SetKeyFrames(t, true)
-        splines[input == "CenterY" and "Center.Y" or input] = spline
-      end
-      for input, spline in pairs(splines) do
-        local rows = read[input] or {{}}
-        for f, k in pairs(spline:GetKeyFrames() or {{}}) do
-          local g = f + offset
-          if g >= 0 and g <= last then rows[g] = k[1] end
-        end
-        read[input] = rows
-      end
-    end
-    offset = offset + d
-  end
-  local keys = {{}}
-  for input, rows in pairs(read) do
-    local list = {{}}
-    for g, v in pairs(rows) do list[#list + 1] = {{seconds = g / sfps, value = v}} end
-    table.sort(list, function(x, y) return x.seconds < y.seconds end)
-    keys[input] = list
-  end
-  anim_info = {{kind = anim, in_seconds = a / sfps, out_seconds = a / sfps, pieces_animated = animated, keys = keys}}
-end
+local anim_info = animate_title(items, need, sfps)
 local cc = scratch:CreateCompoundClip(items, {{name = name}})
 local cmpi = cc and cc:GetMediaPoolItem()
 project:SetCurrentTimeline(target)
@@ -749,12 +866,7 @@ end
 local res = {{ok = true, timeline = target:GetName(), track = track, name = placed:GetName(),
   start_seconds = (placed:GetStart() - tstart) / fps, end_seconds = (placed:GetEnd() - tstart) / fps,
   media_pool_item = cmpi:GetName(), text_pieces = #items, inputs = set_inputs, animation = anim_info}}
-if font_unchecked then
-  -- the title is built, but the Semibold trap may still be open: say so
-  res.warnings = {{"Fusion's FontManager could not be asked, so font '" .. want_font .. "' with style '"
-    .. tostring(set_inputs.Style) .. "' was not checked. If renders fail with \\"Font Not Found\\", "
-    .. "call add_title again with a style this font has."}}
-end
+res.warnings = font_warnings()
 return finish(res)
 """
 
@@ -845,7 +957,7 @@ def snippet_keyframe_fusion(track: int, index: int, input_name: str,
 local rows, ease, clear = {to_lua(rows)}, {to_lua(easing == "ease_in_out")}, {to_lua(bool(clear))}
 local target, refused = fusion_target({int(track)}, {int(index)}, {to_lua(comp_index)}, {to_lua(tool)}, {{{{"TextPlus"}}}})
 if not target then return refused end
-local it, comp, tool = target.item, target.comp, target.tool
+local comp, tool = target.comp, target.tool
 local found, names, similar = nil, {{}}, {{}}
 for _, inp in pairs(tool:GetInputList() or {{}}) do
   local a = inp:GetAttrs()
@@ -863,18 +975,18 @@ local dtype = found.INPS_DataType
 if dtype ~= "Number" and dtype ~= "Point" then
   return {{ok = false, error = "'" .. input .. "' is a " .. tostring(dtype) .. " input; only Number and Point inputs take keys"}}
 end
-local base = {{ok = true, item = it:GetName(), tool = tool.Name, input = input, type = dtype}}
+local base = {{ok = true, item = target.name, tool = tool.Name, input = input, type = dtype}}
 if clear then
   tool[input] = nil
   base.cleared, base.value = true, tool:GetInput(input)
   return base
 end
-local left, dur = it:GetLeftOffset() or 0, it:GetDuration()
+local left, dur = target.offset, target.duration
 local frames = {{}}
 for i, r in ipairs(rows) do
   local f = math.floor(r[1] * fps + 0.5)
   if f >= dur then
-    return {{ok = false, error = "key at " .. r[1] .. " s is past the end of '" .. it:GetName() .. "' ("
+    return {{ok = false, error = "key at " .. r[1] .. " s is past the end of '" .. target.name .. "' ("
       .. (dur / fps) .. " s)"}}
   end
   if (dtype == "Point") ~= (type(r[2]) == "table") then
@@ -896,6 +1008,7 @@ local function spline_keys(pick)
   return t
 end
 local splines = {{}}
+tool[input] = nil   -- a curve put in the place of another one loses its first key
 if dtype == "Point" then
   local p = comp:XYPath()
   tool[input] = p
@@ -961,10 +1074,109 @@ def snippet_set_fusion_inputs(track: int, index: int, values: list[tuple[str, An
         else:
             kind, val = "Number", float(val)
         rows.append({"input": name, "kind": kind, "value": val})
-    script = Path(__file__).with_name("set_fusion_inputs.lua").read_text(encoding="utf-8")
     args = dict(track=int(track), index=int(index), comp_index=comp_index, tool=tool, rows=rows)
-    return ("-- resolve-pilot: set_fusion_inputs\n" + _TIMELINE_PREAMBLE + _CLIP_ITEMS + _FUSION_TARGET
-            + f"local args = {to_lua(args)}\n" + script)
+    return _script("set_fusion_inputs", args, "-- resolve-pilot: set_fusion_inputs\n",
+                   _TIMELINE_PREAMBLE, _CLIP_ITEMS, _FUSION_TARGET)
+
+
+def snippet_fusion_move(track: int, index: int, zoom: tuple[float, float] = (1.0, 1.3),
+                        center_from: tuple[float, float] = (0.5, 0.5),
+                        center_to: tuple[float, float] = (0.5, 0.5),
+                        easing: str = "ease_in_out", remove: bool = False) -> str:
+    """animate_clip(mode="fusion"): a zoom / pan as a keyed Transform in a video clip's own
+    Fusion composition. Reaches the picture from Resolve Free 21.2.2 on (measured there in
+    exported frames and in a rendered file; on 21.2.0 it was stored and never rendered)."""
+    size, xs, ys = [], [], []
+    for z, center in zip(zoom, (center_from, center_to), strict=True):
+        # `center` is the point kept mid-frame, held so that the picture still fills the frame
+        x, y = (0.5 + z * (0.5 - min(max(c, 0.5 / z), 1 - 0.5 / z)) for c in center)
+        size.append(float(z))
+        xs.append(x)
+        ys.append(y)
+    args = dict(track=int(track), index=int(index), size=size, x=xs, y=ys, easing=easing, remove=bool(remove))
+    return _script("fusion_move", args, "-- resolve-pilot: animate_clip (fusion)\n", _TIMELINE_PREAMBLE,
+                   _TIMELINE_FPS, _CLIP_ITEMS, _SINCE, _COMP_OFFSET)
+
+
+# Resolve has no call that lists its transitions. These names were taken by AddTransition on
+# 21.2.2 Free; Fusion ones are in list_fusion_templates(kind="transition").
+SIMPLE_TRANSITIONS = (
+    "Cross Dissolve", "Additive Dissolve", "Blur Dissolve", "Dip To Color Dissolve",
+    "Non-Additive Dissolve", "Smooth Cut", "Edge Wipe", "Clock Wipe", "Center Wipe", "Radial Wipe",
+    "Band Wipe", "Spiral Wipe", "Venetian Blind Wipe", "X Wipe", "Push", "Slide", "Split", "Barn Door",
+    "Arrow Iris", "Cross Iris", "Diamond Iris", "Eye Iris", "Hexagon Iris", "Oval Iris",
+    "Pentagon Iris", "Square Iris", "Triangle Iris")
+AUDIO_TRANSITIONS = ("Cross Fade +3 dB", "Cross Fade 0 dB", "Cross Fade -3 dB")
+
+
+@_snippet
+def snippet_set_transition(index: int, track: int = 1, track_type: str = "video", at: str = "end",
+                           name: str | None = None, category: str | None = None,
+                           seconds: float = 1.0, remove: bool = False) -> str:
+    """Add a transition to the start or end of a clip, or take it off, with read-back.
+
+    Between two clips it is centred on the cut when both have enough spare material, else put
+    on the side that has; it is shortened rather than refused, and refused with the reason
+    when neither clip has any. category: simple, fusion, ofx or audio; None tries them.
+    """
+    track_type = _pick(track_type, ("video", "audio"), "track type")
+    at = _pick(at, ("start", "end"), "at")
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    if not (math.isfinite(seconds) and 0 < seconds <= 60):
+        raise ValueError("seconds must be above 0 and at most 60")
+    names = SIMPLE_TRANSITIONS if track_type == "video" else AUDIO_TRANSITIONS
+    name = (name or names[0]).strip()
+    listed = next((n for n in names if n.casefold() == name.casefold()), None)
+    if category is not None:
+        categories = [_pick(category, ("simple", "fusion", "ofx", "audio"), "category")]
+    elif track_type == "audio":
+        categories = ["audio"]
+    else:
+        categories = ["simple"] if listed else ["fusion", "ofx"]
+    args = dict(index=int(index), track=int(track), track_type=track_type, at=at, name=listed or name,
+                categories=categories, known=bool(listed or category), seconds=float(seconds),
+                remove=bool(remove))
+    return _script("set_transition", args, "-- resolve-pilot: set_transition\n", _TIMELINE_PREAMBLE,
+                   _TIMELINE_FPS, _CLIP_ITEMS)
+
+
+@_snippet
+def snippet_clip_effects(action: str = "list", effect: str | None = None, track_type: str = "video",
+                         track: int = 1, indices: list[int] | None = None) -> str:
+    """Effects Library effects on clips (Resolve 21.1.2+). action: available (what there is;
+    effect = words to look for), list (what the clips have), add, remove (effect = "all": every one).
+    indices: 0-based clip indices; None = every clip on the track."""
+    action = _pick(action, ("available", "list", "add", "remove"), "action")
+    track_type = _pick(track_type, ("video", "audio"), "track type")
+    if action in ("add", "remove") and not (effect or "").strip():
+        raise ValueError(f"{action} needs effect")
+    if int(track) < 1 or (indices is not None and (not indices or min(int(i) for i in indices) < 0)):
+        raise ValueError("track is 1 or higher; indices are 0 or higher, or None for every clip")
+    args = dict(action=action, effect=(effect or "").strip() or None, track_type=track_type, track=int(track),
+                indices=None if indices is None else sorted({int(i) for i in indices}))
+    return _script("clip_effects", args, "-- resolve-pilot: clip_effects\n", _TIMELINE_PREAMBLE, _CLIP_ITEMS)
+
+
+@_snippet
+def snippet_move_clips(indices: list[int], track: int = 1, track_type: str = "video",
+                       start_seconds: float | None = None, to_track: int | None = None,
+                       linked: bool = True) -> str:
+    """Move clips in time and / or to another track; the first one starts at start_seconds and
+    the others keep their distance. Refuses instead of overwriting (Resolve 21.1.2+)."""
+    track_type = _pick(track_type, ("video", "audio"), "track type")
+    chosen = sorted({int(i) for i in indices})
+    if not chosen or chosen[0] < 0 or int(track) < 1 or (to_track is not None and int(to_track) < 1):
+        raise ValueError("indices are 0 or higher, tracks 1 or higher")
+    if start_seconds is None and to_track is None:
+        raise ValueError("Say where to: start_seconds, to_track or both")
+    if start_seconds is not None and not (math.isfinite(start_seconds) and start_seconds >= 0):
+        raise ValueError("start_seconds must be 0 or higher")
+    args = dict(indices=chosen, track=int(track), track_type=track_type, linked=bool(linked),
+                start=None if start_seconds is None else float(start_seconds),
+                to_track=None if to_track is None else int(to_track))
+    return _script("move_clips", args, "-- resolve-pilot: move_clips\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS,
+                   _CLIP_ITEMS)
 
 
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
@@ -1488,9 +1700,8 @@ def snippet_inspect_fusion(
         raise ValueError("omit offset when selecting an exact input")
     args = dict(index=index, track=track, comp_index=comp_index, fusion_tool=fusion_tool,
                 input=input, include_values=include_values, offset=offset, limit=limit)
-    script = Path(__file__).with_name("inspect_fusion.lua").read_text(encoding="utf-8")
-    return ("-- resolve-pilot: inspect_fusion\n" + _TIMELINE_PREAMBLE + _TIMELINE_FPS + _CLIP_ITEMS
-            + f"local args = {to_lua(args)}\n" + script)
+    return _script("inspect_fusion", args, "-- resolve-pilot: inspect_fusion\n", _TIMELINE_PREAMBLE,
+                   _TIMELINE_FPS, _CLIP_ITEMS, _COMP_OFFSET)
 
 
 @_snippet
@@ -1861,6 +2072,96 @@ end
 """
 
 
+def check_retime(speed_percent: float | None, ripple: bool, fade_in: float | None,
+                 fade_out: float | None) -> dict[str, Any]:
+    """set_clip_properties' speed and fades as the Lua gets them; {} when none is given."""
+    if speed_percent is not None and not (math.isfinite(speed_percent) and
+                                          (speed_percent == 0 or 1 <= abs(speed_percent) <= 5000)):
+        raise ValueError("speed_percent is 1-5000 (100 = normal), negative for backwards, 0 for a freeze frame")
+    for v in (fade_in, fade_out):
+        if v is not None and not (math.isfinite(v) and 0 <= v <= 600):
+            raise ValueError("a fade is 0-600 seconds")
+    if ripple and speed_percent is None:
+        raise ValueError("ripple goes with speed_percent")
+    given = dict(speed=speed_percent, fade_in=fade_in, fade_out=fade_out)
+    out: dict[str, Any] = {k: float(v) for k, v in given.items() if v is not None}
+    return {**out, "ripple": True} if out and ripple else out
+
+
+# Speed and fades of one clip, as measured on 21.2.2 Free. Without ripple a faster clip runs on
+# past its old out point, up to its old length or the end of the file: it is cut back to the
+# part it had. A slower one keeps its length. With ripple Resolve keeps the part and moves what
+# comes after on every unlocked track, cutting into or splitting clips that lie across (music).
+_RETIME_FN = """\
+local function set_retime(it, row, want)
+  local function call(method, ...)
+    if type(it[method]) ~= "function" then return nil, method .. " needs a newer Resolve (21.2)" end
+    local ok, v = pcall(it[method], it, ...)
+    if ok then return v end
+    return nil, tostring(v)
+  end
+  local function miss(key, why)
+    row.ok = false
+    row.mismatched[#row.mismatched + 1] = key
+    row.error = why or row.error
+  end
+  if want.speed then
+    local function lengths()   -- of every clip on the timeline
+      local seen = {}
+      for _, kind in ipairs({"video", "audio", "subtitle"}) do
+        for t = 1, timeline:GetTrackCount(kind) do
+          for _, c in ipairs(clip_items(timeline, kind, t)) do seen[c:GetUniqueId()] = c:GetDuration() end
+        end
+      end
+      return seen
+    end
+    row.requested.speed_percent = want.speed
+    local was = (call("GetSpeed") or {}).Percentage or 100
+    local length, own = it:GetDuration(), {[it:GetUniqueId()] = true}
+    for k, l in pairs(call("GetLinkedItems") or {}) do if k ~= "__flags" then own[l:GetUniqueId()] = true end end
+    local before = want.ripple and lengths()
+    local _, why = call("SetSpeed", {Percentage = want.speed, RippleTimeline = want.ripple or false})
+    local got = (call("GetSpeed") or {}).Percentage
+    row.actual.speed_percent = got
+    if not same_value("number", want.speed, got) then
+      miss("speed_percent", why or "Resolve kept the speed (is the track locked?)")
+    else
+      if not want.ripple and want.speed ~= 0 and math.abs(want.speed) > math.abs(was) and was ~= 0 then
+        local part = math.max(1, math.floor(length * math.abs(was / want.speed) + 0.5))
+        if it:GetDuration() > part then call("SetEnd", it:GetStart() + part) end
+      end
+      row.seconds_before, row.seconds = length / fps, it:GetDuration() / fps
+      if want.ripple then
+        local after, cut = lengths(), 0
+        for id, d in pairs(before) do if not own[id] and after[id] ~= d then cut = cut + 1 end end
+        if cut > 0 then row.others_cut = cut end
+      end
+    end
+  end
+  if want.fade_in or want.fade_out then
+    local is, why = call("GetFades")
+    is = is or {}
+    local fades = {FadeIn = want.fade_in and math.floor(want.fade_in * fps + 0.5) or is.FadeIn or 0,
+                   FadeOut = want.fade_out and math.floor(want.fade_out * fps + 0.5) or is.FadeOut or 0}
+    if fades.FadeIn + fades.FadeOut > it:GetDuration() then
+      why = "The fades are longer than the clip (" .. it:GetDuration() / fps .. " s)"
+    else
+      local _, failed = call("SetFades", fades)
+      why = failed or why
+    end
+    is = call("GetFades") or {}
+    for key, side in pairs({fade_in_seconds = "FadeIn", fade_out_seconds = "FadeOut"}) do
+      local asked = want[side == "FadeIn" and "fade_in" or "fade_out"]
+      if asked then
+        row.requested[key], row.actual[key] = asked, is[side] and is[side] / fps
+        if is[side] ~= fades[side] then miss(key, why) end
+      end
+    end
+  end
+end
+"""
+
+
 def values_match(kind: str, want: Any, got: Any) -> bool:
     """Python twin of the Lua ``same_value`` read-back check."""
     if got is None:
@@ -1885,23 +2186,32 @@ def snippet_set_clip_properties(
     indices: list[int] | None = None,
     properties: dict[str, Any] | None = None,
     enabled: bool | None = None,
+    speed_percent: float | None = None,
+    ripple: bool = False,
+    fade_in_seconds: float | None = None,
+    fade_out_seconds: float | None = None,
 ) -> str:
-    """Set Inspector properties (zoom, pan, crop, opacity, ...) and enable/disable clips, with read-back.
+    """Set Inspector properties (zoom, pan, crop, opacity, ...), speed and fades, and enable/disable
+    clips, with read-back.
 
     indices: 0-based clip indices as get_state(include_clips=true) lists them (transitions
     skipped); None = every clip on the track. Every write is read back with GetProperty /
     GetClipEnabled, and `ok` comes from the read-back, not from the setter's return value.
+    speed_percent and the fades need Resolve 21.2; a clip made faster keeps its part of the
+    source and gets shorter, one made slower keeps its length (ripple=True: its part).
     """
     track_type = _pick(track_type, ("video", "audio"), "track type")
     rows = normalize_clip_properties(properties)
-    if not rows and enabled is None:
-        raise ValueError("Nothing to change: pass properties and/or enabled.")
+    retime = check_retime(speed_percent, ripple, fade_in_seconds, fade_out_seconds)
+    if not rows and enabled is None and not retime:
+        raise ValueError("Nothing to change: pass properties, enabled, speed_percent or a fade.")
     idx = None if indices is None else [int(i) for i in indices]
     if idx is not None and (not idx or min(idx) < 0):
         raise ValueError("indices must be a non-empty list of 0-based clip indices (or None for all)")
     return f"""-- resolve-pilot: set_clip_properties
-{_TIMELINE_PREAMBLE}{_CLIP_ITEMS}{_SAME_VALUE_FN}local track_type, track = {to_lua(track_type)}, {int(track)}
-local indices, enabled = {to_lua(idx)}, {to_lua(enabled)}
+{_TIMELINE_PREAMBLE}{_CLIP_ITEMS}{_SAME_VALUE_FN}{(_TIMELINE_FPS + _RETIME_FN) if retime else ""}\
+local track_type, track = {to_lua(track_type)}, {int(track)}
+local indices, enabled, retime = {to_lua(idx)}, {to_lua(enabled)}, {to_lua(retime or None)}
 local props = {to_lua(rows)}
 local resolved = {{}}
 for _, p in ipairs(props) do
@@ -1956,6 +2266,7 @@ for _, t in ipairs(targets) do
       elseif said == true then row.contradicted[#row.contradicted + 1] = "enabled" end
     end
   end
+  if retime then set_retime(it, row, retime) end
   if row.ok then changed = changed + 1 end
   clips[#clips + 1] = row
 end

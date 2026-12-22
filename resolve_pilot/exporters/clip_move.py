@@ -2,7 +2,8 @@
 
 Fusion edits made by script on a video clip do not reach the picture in Resolve 21.2.0
 Free (measured: AddFusionComp, CreateFusionClip, and edits on the Fusion page all read
-back but render untouched), so animate_clip renders the move with ffmpeg instead: the
+back but render untouched; 21.2.2 renders them, see animate_clip's mode "fusion"), so
+animate_clip's mode "render" draws the move with ffmpeg instead, on any version: the
 clip's source range, fitted to the timeline frame as Resolve fits it, then scaled and
 cropped frame by frame. 10-bit and the colour tags (HLG / PQ included) are kept, as
 ProRes 422 HQ.

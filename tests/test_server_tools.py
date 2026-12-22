@@ -48,7 +48,7 @@ EXPECTED_TOOLS = {
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
-    "list_fusion_templates", "set_fusion_inputs",
+    "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -58,7 +58,7 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 62
+    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
@@ -350,5 +350,6 @@ def test_advertised_schemas_carry_no_generated_titles():
     # A guard against bloat (generated titles, long descriptions), not a fixed size: 52 tools
     # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k, 0.6.0's animation
     # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k, 0.7.0's
-    # template tools (list / insert / inspect / set) to 65k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 65_000
+    # template tools (list / insert / inspect / set) and edit tools (set_transition, clip_effects,
+    # move_clips, speed and fades) to 68k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 68_000

@@ -21,11 +21,18 @@ if not item then return fail("No clip " .. args.index .. " on V" .. args.track) 
 result.item = item:GetName()
 result.clip_id = read(item, "GetUniqueId")
 result.start_frame, result.duration_frames = item:GetStart(), item:GetDuration()
-local count = read(item, "GetFusionCompCount")
+local count, before = read(item, "GetFusionCompCount"), 0
+if count == 0 then
+  local ok, inner, more = pcall(compound_piece, item)
+  if ok and inner then
+    item, before, result.compound = inner, more, true
+    count = read(item, "GetFusionCompCount")
+  end
+end
 result.comp_count = count
 if not count then return fail("Resolve could not list this clip's Fusion compositions") end
 if count == 0 then
-  return fail("No accessible Fusion composition. For a compound title, open its inner timeline.")
+  return fail("No accessible Fusion composition. A compound title opens up from Resolve 21.2.2 on, if it is one piece.")
 end
 if (count > 1 and not args.comp_index) or (args.comp_index or 1) > count then
   local names = read(item, "GetFusionCompNameList") or {}
@@ -44,7 +51,9 @@ result.render_start, result.render_end = attrs.COMPN_RenderStart, attrs.COMPN_Re
 
 local function describe(tool)
   local a = read(tool, "GetAttrs") or {}
-  return {name = a.TOOLS_Name or tool.Name, reg_id = a.TOOLS_RegID or tool.ID}
+  local parent = tool.ParentTool
+  return {name = a.TOOLS_Name or tool.Name, reg_id = a.TOOLS_RegID or tool.ID,
+          inside = parent and parent.Name or nil}
 end
 
 local priority = {GroupOperator = 1, MacroOperator = 1, TextPlus = 2}
@@ -100,8 +109,10 @@ end
 if not args.fusion_tool then
   table.sort(nodes, function(a, b)
     local x, y = priority[a.reg_id] or 3, priority[b.reg_id] or 3
-    if x == y then return a.name < b.name end
-    return x < y
+    if x ~= y then return x < y end
+    -- A template's own group before the groups inside it.
+    if (a.inside == nil) ~= (b.inside == nil) then return a.inside == nil end
+    return a.name < b.name
   end)
   return page(nodes, "tools", function(row) return row end)
 end
@@ -144,9 +155,9 @@ local function finite(n)
 end
 
 -- Key frames count in the composition; keyframe_fusion takes seconds from the clip's start.
-local left = read(item, "GetLeftOffset")
+local left = comp_offset(item, comp) + before
 local function seconds(frame)
-  return finite(frame) and finite(left) and (frame - left) / fps or nil
+  return finite(frame) and (frame - left) / fps or nil
 end
 
 local function inspect(entry)

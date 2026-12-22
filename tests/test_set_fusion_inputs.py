@@ -49,9 +49,13 @@ local group = node("Third", "GroupOperator", {
   pin("Comments", "Text", "Comments", "TextEditControl"),
   pin("FrameRenderScript", "Text", "Frame Render Script", "TextEditControl"), __flags = 1,
 }, {Input1 = "BIG", Input21 = "SAMPLE", Input8 = 0.1, Input9 = {0.5, 0.5, 0}, Input10 = 0, Input13 = "Open Sans"})
+group.ParentTool = nil
 local inner = node("LargeText", "TextPlus", {pin("StyledText", "Text", "Styled Text", "TextEditControl")},
   {StyledText = {Value = "BIG", Array = {}}})
-mock.nodes = {group, inner, follower, curve, __flags = 1}
+-- What sits in the group, a smaller group included, never competes with it.
+local mask = node("Masks", "GroupOperator", {pin("Input1", "Text", "Styled Text", "TextEditControl")}, {Input1 = "no"})
+inner.ParentTool, mask.ParentTool = group, group
+mock.nodes = {mask, group, inner, follower, curve, __flags = 1}
 item.comp = {GetToolList = function() return mock.nodes end}
 mock.group, mock.follower, mock.item = group, follower, item
 """
@@ -122,7 +126,8 @@ def test_a_value_resolve_did_not_keep_is_reported(third):
 def test_which_tool_is_meant(third):
     out = put(In(input="StyledText", text="x"), fusion_tool="LargeText")
     assert out["ok"] and out["inputs"][0]["previous"] == "BIG"   # styled text reads as its words
-    bridge.exec_lua("table.remove(mock.nodes, 1)")   # no group: the only Text+
+    bridge.exec_lua("table.remove(mock.nodes, 1) table.remove(mock.nodes, 1) mock.nodes[1].ParentTool = nil")
+    # no group: the only Text+
     assert put(In(input="StyledText", text="y"))["fusion_tool"] == "LargeText"
     bridge.exec_lua('mock.nodes[#mock.nodes + 1] = {Name = "Small", ID = "TextPlus"}')
     out = put(In(input="StyledText", text="z"))
@@ -147,3 +152,55 @@ def test_bad_arguments(values):
 def test_exactly_one_kind_of_value():
     with pytest.raises(ValueError, match="exactly one"):
         mcp_server.set_fusion_inputs(index=0, inputs=[In(input="A", text="x", value=1)], channel="manual")
+
+
+# --- titles of add_title, Resolve 21.2.2 -------------------------------------------------
+
+@pytest.fixture
+def compound(live_bridge, monkeypatch):
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "Free edition"))
+    assert mcp_server.add_title("Merhaba", start_seconds=0.5, duration_seconds=3)["track"] == 2
+
+
+def words(track=2, **kw):
+    return mcp_server.set_fusion_inputs(index=0, track=track, inputs=[In(input="StyledText", text="Selam")], **kw)
+
+
+def test_a_compound_title_opens_up_from_21_2_2_on(compound):
+    out = words()
+    assert not out["ok"] and "from Resolve 21.2.2 on" in out["error"]
+    assert "21.2.2" in mcp_server.inspect_fusion(index=0, track=2)["error"]
+    lua_value("mock.resolve_21_2_2()")
+    out = words()
+    assert out["ok"] and out["item"] == "Title: Merhaba" and out["inputs"][0]["previous"] == "Merhaba"
+    seen = mcp_server.inspect_fusion(index=0, track=2)
+    assert seen["ok"] and seen["compound"] and seen["tools"][0]["name"] == "Template"
+
+
+def test_keys_on_a_trimmed_compound_title_count_from_what_is_seen(compound):
+    lua_value("mock.resolve_21_2_2()")
+    assert bridge.exec_lua("""local it = rp.timeline().tracks.video[2][1]
+        it.left, it.start, it.dur = 24, it.start + 24, it.dur - 24""").ok
+    keys = [mcp_server.FusionKey(seconds=0, value=.05), mcp_server.FusionKey(seconds=1, value=.1)]
+    out = mcp_server.keyframe_fusion(index=0, track=2, input="Size", keys=keys)
+    assert out["ok"] and [k["seconds"] for k in out["keys"]] == [0, 1]
+    reply = bridge.exec_lua("""local it = rp.timeline().tracks.video[2][1]:GetCompoundClip():GetItemListInTrack("video", 1)[1]
+        local r = {} for f in pairs(it.comp.tool.Size:GetKeyFrames()) do r[#r + 1] = f end table.sort(r) return r""")
+    assert reply.result == [24, 48]
+    late = mcp_server.keyframe_fusion(index=0, track=2, input="Size", keys=[mcp_server.FusionKey(seconds=2.5, value=1)])
+    assert not late["ok"] and "past the end" in late["error"]   # the clip's length, not the inner title's
+
+
+def test_a_title_of_several_pieces_is_named_as_such(live_bridge, monkeypatch):
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "Free edition"))
+    lua_value("mock.resolve_21_2_2()")
+    assert mcp_server.add_title("Uzun", start_seconds=0, duration_seconds=12)["text_pieces"] == 3
+    out = words()
+    assert not out["ok"] and "3 pieces" in out["error"] and "editable=true" in out["error"]
+
+
+def test_video_clips_before_and_after_21_2_2(live_bridge, monkeypatch):
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "Free edition"))
+    assert "before 21.2.2 does not render" in words(track=1)["error"]
+    lua_value("mock.resolve_21_2_2()")
+    assert "mode='fusion'" in words(track=1)["error"]

@@ -50,7 +50,14 @@ local function place()
     assert(resolve:OpenPage("edit") and resolve:GetCurrentPage() == "edit", "Open the Edit page")
   end
   local name = "resolve-pilot template " .. tostring({}):match("%x+$")
-  local created = assert(mp:CreateEmptyTimeline(name), "Could not create a scratch timeline")
+  -- SetSetting refuses a fractional frame rate, so there an emptied copy of the edit is used.
+  local copy = fps ~= math.floor(fps)
+  local created
+  if copy then
+    created = assert(timeline:DuplicateTimeline(name), "Could not copy the timeline for its frame rate")
+  else
+    created = assert(mp:CreateEmptyTimeline(name), "Could not create a scratch timeline")
+  end
   scratch_name = name
   -- Only a timeline that is surely not the edit may be deleted later.
   assert(created:GetUniqueId() and created:GetUniqueId() ~= timeline:GetUniqueId(),
@@ -58,6 +65,19 @@ local function place()
   scratch = created
   assert(project:SetCurrentTimeline(scratch) and current(scratch) and not current(timeline),
          "Could not switch to a separate scratch timeline")
+  if copy then
+    local all = {}
+    for _, kind in ipairs({"video", "audio", "subtitle"}) do
+      for t = 1, scratch:GetTrackCount(kind) do
+        scratch:SetTrackLock(kind, t, false)
+        for k, it in pairs(scratch:GetItemListInTrack(kind, t) or {}) do
+          if k ~= "__flags" then all[#all + 1] = it end
+        end
+      end
+    end
+    if #all > 0 then assert(scratch:DeleteClips(all, false), "Could not empty the copied timeline") end
+    scratch:SetTrackEnable("video", 1, true)
+  end
   for _, key in ipairs({"timelineFrameRate", "timelineResolutionWidth", "timelineResolutionHeight"}) do
     local want = assert(setting(timeline, key), "Missing " .. key)
     if setting(scratch, key) ~= want then
@@ -91,6 +111,7 @@ local function place()
            and source:GetDuration() == length, "Could not set template duration on scratch timeline")
   end
   assert(scratch:GetEndFrame() == origin + length, "Unexpected scratch length")
+  local more = prepare and prepare(source, length) or {}
   local template = assert(source:GetName(), "Missing template name")
   local media = assert(scratch:GetMediaPoolItem(), "Could not read the scratch timeline media")
   media_id = assert(media:GetUniqueId(), "Missing scratch media ID")
@@ -136,6 +157,7 @@ local function place()
   result.name, result.index, result.clip_id = template, index, item:GetUniqueId()
   result.end_frame, result.duration_frames = item:GetEnd(), item:GetDuration()
   result.end_seconds, result.duration_seconds = (item:GetEnd() - first) / fps, item:GetDuration() / fps
+  for k, v in pairs(more) do result[k] = v end
   result.native, result.ok = true, true
 end
 

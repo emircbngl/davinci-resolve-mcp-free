@@ -37,6 +37,7 @@ def test_number_keys_land_eased_and_come_back(title):
     assert keys["0"]["RH"] == [span / 3, 0] and keys[str(fps)]["LH"] == [-span / 3, 0]   # ease in-out
     out = mcp_server.keyframe_fusion(index=title, input="Size", easing="linear",
                                      keys=[K(seconds=0, value=0.05), K(seconds=1, value=0.2)])
+    assert out["ok"] and len(out["keys"]) == 2 and out["mismatched"] == []   # keyed again: every key is there
     assert _spline(title, "Size")["0"]["RH"] == [span / 3, pytest.approx(0.05)]   # a third of the rise
 
 

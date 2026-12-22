@@ -167,7 +167,11 @@ _SNIPPET_SAMPLES = {
                      "new_timeline": "Cut", "new_timeline_fps": 25},
     "remove_clips": {"indices": [0, 2], "names": ["a", "b"], "ripple": True},
     "set_clip_properties": {"indices": [0], "properties": {"Scaling": "fill", "Pan": -200.0,
-                                                           "FlipX": True}, "enabled": False},
+                                                           "FlipX": True}, "enabled": False,
+                            "speed_percent": 50, "ripple": True, "fade_in_seconds": 1},
+    "set_transition": {"index": 0, "name": "Push"},
+    "clip_effects": {"action": "add", "effect": "Gaussian Blur"},
+    "move_clips": {"indices": [0], "start_seconds": 4, "to_track": 2},
     "set_tracks": {"changes": [{"track_type": "video", "index": 1, "name": "A", "locked": True}],
                    "add": [{"track_type": "audio", "sub_type": "stereo"}]},
 }

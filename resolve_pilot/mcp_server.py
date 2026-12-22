@@ -26,6 +26,7 @@ or via the client's MCP config (see README).
 # No `from __future__ import annotations`: the MCP SDK builds tool schemas
 # from these signatures, so keep the annotations as real objects.
 import base64
+import difflib
 import functools
 import hashlib
 import inspect
@@ -98,10 +99,10 @@ says what is left for the user. Resolve starts with an untitled project: manage_
 lists the projects and opens (or creates) the one to work in.
 Resolve actions (get_resolve_state, import_timeline, import_media, append_clips, remove_clips, \
 add_markers, add_quality_markers, add_subtitles, set_clip_color, apply_lut, queue_render, open_page, \
-set_clip_properties, set_tracks, export_timeline) choose the channel automatically and report \
-it in `channel`.
-Changing clips and tracks: set_clip_properties (zoom, pan, crop, opacity, scaling, enable / \
-disable; a 9:16 reframe) and set_tracks (add, rename, mute / hide, lock) read every value back \
+set_clip_properties, set_tracks, set_transition, clip_effects, move_clips, export_timeline) choose \
+the channel automatically and report it in `channel`.
+Changing clips and tracks: set_clip_properties (zoom, pan, crop, opacity, scaling, speed, fades, \
+enable / disable; a 9:16 reframe), set_transition, clip_effects, move_clips and set_tracks (add, rename, mute / hide, lock) read every value back \
 from Resolve; trust `ok` and `mismatched`, not the request. After a visual change, look at it \
 with timeline_frames. export_timeline writes FCPXML / EDL / AAF / OTIO / DRT for other NLEs \
 or as a backup (drt) before large edits.
@@ -147,7 +148,8 @@ subtitle track (or export_srt for a file). For a rough cut pass plan_id instead 
 (add_subtitles(plan_id=...) / export_srt(plan_id=...)): the captions follow the cut. \
 Never append .srt files with append_clips. Before risky edits (removing clips, \
 big rebuilds) call checkpoint(action='save'); the API has no undo. Titles: \
-add_title overlays Text+ as a compound. For Resolve's own title designs: list_fusion_templates, \
+add_title overlays Text+ as a compound, or with editable=true as one item whose words can change \
+later. For Resolve's own title designs: list_fusion_templates, \
 insert_fusion_template, then set_fusion_inputs for the words. Direct title insertion on V1 ripples the edit. Phone HDR clips (`hdr: hlg` in scan_folder / \
 probe_media) look pale in Resolve: after the import, apply_lut(lut_path='hlg-to-rec709').
 
@@ -2560,10 +2562,20 @@ def set_clip_properties(
         "(transitions skipped). Omit for every clip on the track."))] = None,
     properties: Annotated[dict[str, Any] | None, Field(description=_PROPERTY_HELP)] = None,
     enabled: Annotated[bool | None, Field(description="Enable (true) or disable (false) the clips.")] = None,
+    speed_percent: Annotated[float | None, Field(ge=-5000, le=5000, description=(
+        "Clip speed, 100 = normal, negative = backwards, 0 = freeze frame. Faster makes the clip "
+        "shorter (a gap follows); slower keeps its length and shows less of the source."))] = None,
+    ripple: Annotated[bool, Field(description=(
+        "With speed_percent: keep the whole part of the source and move everything after it, on "
+        "every unlocked track. It cuts into music lying across: lock that track first (set_tracks)."))] = False,
+    fade_in_seconds: Annotated[float | None, Field(ge=0, le=600, description=(
+        "Fade from black (video) or silence (audio); 0 takes it off."))] = None,
+    fade_out_seconds: Annotated[float | None, Field(ge=0, le=600)] = None,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Change Inspector properties of timeline clips (zoom, position, rotation, crop, flip,
-    opacity, composite mode, scaling, retime) and enable/disable them, with read-back.
+    opacity, composite mode, scaling), their speed and fades (Resolve 21.2+), and enable or
+    disable them, with read-back.
 
     Each clip comes back as {index, name, requested, actual, ok, mismatched}: `ok` is what
     Resolve reports *after* the write (GetProperty / GetClipEnabled), not the setter's
@@ -2573,13 +2585,101 @@ def set_clip_properties(
     ZoomX/ZoomY above 1 to punch in. Pan's unit and sign are not verified yet: check the
     picture with timeline_frames and adjust. See get_workflow_guide('rough-cut').
     """
-    rows = lua_lib.normalize_clip_properties(properties)  # fail fast, before any channel
-    if not rows and enabled is None:
-        raise ValueError("Nothing to change: pass properties and/or enabled.")
     args = dict(track_type=track_type, track=track, indices=indices, properties=properties,
                 enabled=enabled)
-    return control.perform(lua_lib.snippet_set_clip_properties(**args),
-                           lambda: _studio().set_clip_properties(**args), channel)
+    retime = dict(speed_percent=speed_percent, ripple=ripple, fade_in_seconds=fade_in_seconds,
+                  fade_out_seconds=fade_out_seconds)
+    plain = speed_percent is None and fade_in_seconds is None and fade_out_seconds is None
+    return control.perform(lua_lib.snippet_set_clip_properties(**args, **retime),
+                           (lambda: _studio().set_clip_properties(**args)) if plain else None, channel)
+
+
+@tool(EDIT_RESOLVE, title="Set a transition")
+def set_transition(
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
+    track: Annotated[int, Field(ge=1)] = 1,
+    track_type: Literal["video", "audio"] = "video",
+    at: Annotated[Literal["start", "end"], Field(description="Which edge of the clip.")] = "end",
+    name: Annotated[str | None, Field(description=(
+        "Default Cross Dissolve; audio: Cross Fade +3 dB. Also Dip To Color Dissolve, Smooth Cut, Push, "
+        "Slide, the wipes and irises, or a name from list_fusion_templates(kind='transition')."))] = None,
+    seconds: Annotated[float, Field(gt=0, le=60)] = 1.0,
+    remove: Annotated[bool, Field(description="Take the transition off this edge instead.")] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Put a transition on a cut, or at the open start or end of a clip, or take it off
+    (Resolve 21.1+). The clips stay where they are; sound needs its own call.
+
+    Both clips play during it, so they need spare source beyond the cut: `spare_seconds` says
+    how much there is, `shortened_from` that it did not reach. Check with timeline_frames.
+    """
+    category = None
+    if name and track_type == "video" and not remove:
+        plain = {n.casefold() for n in lua_lib.SIMPLE_TRANSITIONS}
+        found = next((t["name"] for t in fusion_templates.templates("transition")
+                      if t["name"].casefold() == name.strip().casefold()), None)
+        if found and name.strip().casefold() not in plain:
+            name, category = found, "fusion"
+    out = control.perform(
+        lua_lib.snippet_set_transition(index, track, track_type, at, name, category, seconds, remove),
+        None, channel)
+    if out.pop("unknown", None):
+        near = difflib.get_close_matches(name or "", (
+            lua_lib.SIMPLE_TRANSITIONS if track_type == "video" else lua_lib.AUDIO_TRANSITIONS), cutoff=0.5)
+        if track_type == "video":
+            near += [n for n in fusion_templates.similar(name or "", "transition") if n not in near]
+        out["similar"] = near or list(lua_lib.AUDIO_TRANSITIONS if track_type == "audio"
+                                      else lua_lib.SIMPLE_TRANSITIONS)
+    return out
+
+
+@tool(EDIT_RESOLVE, title="Clip effects")
+def clip_effects(
+    action: Annotated[Literal["available", "list", "add", "remove"], Field(description=(
+        "available: the effects Resolve has (narrow with effect). list: what the clips have."))] = "list",
+    effect: Annotated[str | None, Field(description=(
+        "Name or id from available, e.g. 'Gaussian Blur'. remove: also 'all'."))] = None,
+    indices: Annotated[list[Annotated[int, Field(ge=0)]] | None, Field(min_length=1, description=(
+        "0-based clip indices; omit for every clip on the track."))] = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    track_type: Literal["video", "audio"] = "video",
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List, add or take off Effects Library effects on clips: blur, glow, film looks, Fairlight
+    audio effects (Resolve 21.1.2+).
+
+    They land with their default settings, which Resolve's API cannot change. One already on a
+    clip is not added twice. Studio-only ones may draw a watermark in Resolve Free: check with
+    timeline_frames.
+    """
+    return control.perform(lua_lib.snippet_clip_effects(action, effect, track_type, track, indices),
+                           None, channel)
+
+
+@tool(EDIT_RESOLVE, title="Move clips")
+def move_clips(
+    indices: Annotated[list[Annotated[int, Field(ge=0)]], Field(min_length=1, description=(
+        "0-based clip indices on the track, as get_resolve_state(include_clips=true) lists them."))],
+    start_seconds: Annotated[float | None, Field(ge=0, description=(
+        "Where the first of them starts, from the timeline start; the others keep their distance. "
+        "Omit to change only the track."))] = None,
+    to_track: Annotated[int | None, Field(ge=1, description="Track to move to; added if missing.")] = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    track_type: Literal["video", "audio"] = "video",
+    linked: Annotated[bool, Field(description=(
+        "Take the linked sound / picture along; it changes tracks by the same step (V1 to V2: A1 to A2)."))] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Move clips on the timeline, in time and between tracks, without cutting anything else
+    (Resolve 21.1.2+).
+
+    Resolve itself overwrites what is in the way; here the move is refused with `occupied_by`.
+    The place they leave stays empty, and a transition on a cut they leave is gone
+    (`transitions_lost`). Indices may change: read the timeline again before the next edit.
+    """
+    return control.perform(
+        lua_lib.snippet_move_clips(indices, track, track_type, start_seconds, to_track, linked), None, channel)
 
 
 class TrackChange(BaseModel):
@@ -3070,7 +3170,7 @@ def set_fusion_inputs(
 
     All or nothing: `refused` says why an input cannot be written (animated, driven by another
     tool, not a caption) and then nothing changes. Values are read back: trust `ok` and
-    `mismatched`; `previous` undoes it. Not for add_title's titles (compound clips) or video clips.
+    `mismatched`; `previous` undoes it. add_title's compound titles open up from Resolve 21.2.2 on.
     """
     values: list[tuple[str, Any]] = []
     for row in inputs:
@@ -3105,6 +3205,9 @@ def add_title(
         "typewriter (letter by letter). It always leaves with a fade. Default: no animation."))] = None,
     animation_seconds: Annotated[float | None, Field(ge=0.04, le=5, description=(
         "Length of the way in and the fade out. Default 0.5 s; typewriter: by the text's length."))] = None,
+    editable: Annotated[bool, Field(description=(
+        "Place a plain Text+ item instead of a compound clip: the user can change it in the Inspector, "
+        "and set_fusion_inputs / keyframe_fusion reach it at any length. Needs Resolve 21.2.1+."))] = False,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Overlay a Text+ title on the current timeline without moving or cutting anything else.
@@ -3121,7 +3224,7 @@ def add_title(
         lua_lib.snippet_add_title(text, start_seconds, duration_seconds, track, size,
                                   tuple(position) if position else None,
                                   tuple(color) if color else None, font, style,
-                                  animation, animation_seconds),
+                                  animation, animation_seconds, editable),
         None, channel, timeout=45.0)
 
 
@@ -3251,8 +3354,9 @@ def keyframe_fusion(
     on the timeline (a Text+ added from the Effects library, a Fusion Composition), and
     read the keys back: trust `ok` and `mismatched`, then look with timeline_frames.
 
-    Not for video clips (Resolve Free does not render script-made Fusion keys on them; use
-    animate_clip) nor add_title's titles (compound clips; use add_title's animation).
+    A video clip needs a composition of its own and Resolve 21.2.2+ (earlier Free versions do
+    not render script-made keys there): animate_clip(mode="fusion") makes one. add_title's
+    compound titles open up from 21.2.2 on too.
     """
     for k in keys or []:
         if (k.value is None) == (k.point is None):
@@ -3272,9 +3376,11 @@ def animate_clip(
     index: Annotated[int, Field(ge=0, description=(
         "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
     track: Annotated[int, Field(ge=1, description="Video track of the clip (V1 = 1).")] = 1,
-    mode: Annotated[Literal["render", "dynamic_zoom"], Field(description=(
+    mode: Annotated[Literal["render", "fusion", "dynamic_zoom"], Field(description=(
         "render: the move below, drawn with ffmpeg from the clip's source and laid over the clip "
-        "on a free track (the clip itself stays). dynamic_zoom: Resolve's own Dynamic Zoom on the "
+        "on a free track (the clip itself stays). fusion: the same move as keyframes on the clip "
+        "itself, at once and without a file; needs Resolve 21.2.2+ and stays within the clip's own "
+        "frame (a vertical clip keeps its side bars). dynamic_zoom: Resolve's own Dynamic Zoom on the "
         "clip, a fixed slow move from 1.25x out to the full frame; zoom, center and easing do not "
         "apply."))] = "render",
     zoom_from: Annotated[float, Field(ge=1, le=8, description="1 = the clip as it sits in the frame.")] = 1.0,
@@ -3283,7 +3389,7 @@ def animate_clip(
         "[x, y] 0-1, origin bottom-left: the point of the picture kept mid-frame. Default the middle."))] = None,
     center_to: Annotated[list[float] | None, Field(min_length=2, max_length=2)] = None,
     easing: Literal["linear", "ease_in", "ease_out", "ease_in_out"] = "ease_in_out",
-    remove: Annotated[bool, Field(description="dynamic_zoom: switch it off again.")] = False,
+    remove: Annotated[bool, Field(description="fusion, dynamic_zoom: take it off again.")] = False,
     out_path: OutPath = None,
     overwrite: Overwrite = False,
     wait_seconds: JobWait = 45.0,
@@ -3291,8 +3397,8 @@ def animate_clip(
 ) -> dict[str, Any]:
     """A zoom or pan over a clip's length (Ken Burns, a slow push in, a move across).
 
-    Resolve Free does not apply Fusion moves made by script to video clips (measured on
-    21.2.0), so mode='render' draws the move outside: the clip's own source range, fitted
+    Resolve Free before 21.2.2 does not render Fusion moves made by script on video clips
+    (measured on 21.2.0), so mode='render' draws the move outside: the clip's own source range, fitted
     to the timeline frame as Resolve fits it, as ProRes 422 HQ (10-bit, HLG / PQ tags
     kept), placed on a free track over the clip. Undo with remove_clips on that track.
     The clip's Inspector zoom / position / crop are not in the file (`warnings` says so).
@@ -3306,8 +3412,15 @@ def animate_clip(
                    "dynamic_zoom": got["properties"].get("DynamicZoomEnabled"),
                    "next_step": "Look at the start and end of the clip with timeline_frames."}
         return got
+    if mode == "fusion":
+        got = control.perform(lua_lib.snippet_fusion_move(
+            track, index, (zoom_from, zoom_to), tuple(center_from or (0.5, 0.5)),
+            tuple(center_to or (0.5, 0.5)), easing, remove), None, channel)
+        if got.get("ok") and not remove:
+            got["next_step"] = "Look at the start and end of the clip with timeline_frames."
+        return got
     if remove:
-        raise ValueError("remove is for dynamic_zoom; a rendered move is removed with remove_clips.")
+        raise ValueError("remove is for fusion and dynamic_zoom; a rendered move is removed with remove_clips.")
     clip = control.perform(lua_lib.snippet_clip_move(track, index), None, channel)
     if not clip.get("ok"):
         return clip
@@ -3822,6 +3935,9 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "export_chapters": _LUA_ONLY,
     "animate_clip": _LUA_ONLY,
     "keyframe_fusion": _LUA_ONLY,
+    "set_transition": _LUA_ONLY,
+    "clip_effects": _LUA_ONLY,
+    "move_clips": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
