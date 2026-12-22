@@ -153,6 +153,7 @@ def test_tools_without_a_studio_path_do_not_claim_studio():
     tools = mcp_server.capabilities()["tools"]
     assert tools["add_title"]["channels"] == ["bridge", "console", "manual"]
     assert tools["insert_fusion_template"]["channels"] == ["bridge", "console", "manual"]
+    assert tools["inspect_fusion"]["channels"] == ["bridge", "console", "manual"]
     assert tools["checkpoint"]["channels"] == ["bridge", "console", "manual"]
     assert traps.hints_for_lua('tl:InsertFusionTitleIntoTimeline("Text+")')[0].startswith(
         "Known trap (fusion-title-insert-edit)")

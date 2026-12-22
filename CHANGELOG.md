@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `insert_fusion_template` places one installed Fusion title or generator on an upper video track as a native, editable item. Requires Resolve 21.2.1+ with `DecomposeInPlace`. Existing `add_title` calls keep their compound clip behavior.
+- `inspect_fusion` reads Fusion nodes, input IDs, upstream connections and key ranges on a timeline clip. Results are paged and control values are opt-in.
 
 ## 0.6.0
 

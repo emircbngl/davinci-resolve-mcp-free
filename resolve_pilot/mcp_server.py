@@ -105,7 +105,8 @@ with timeline_frames. export_timeline writes FCPXML / EDL / AAF / OTIO / DRT for
 or as a backup (drt) before large edits.
 Motion: add_title(animation=...) for titles that fade / rise / pop / type on, make_overlay for \
 lower thirds, counters and progress bars with alpha, animate_clip for a zoom / pan over a clip, \
-keyframe_fusion for keys on a title's inputs. See get_workflow_guide('animation').
+inspect_fusion to find nodes, input IDs and existing animation before using keyframe_fusion. \
+See get_workflow_guide('animation').
 
 Seeing: grab_frames (frames at given times), scene_frames (one frame per scene) and read_video \
 (speech next to the matching frames) return images you can look at; layout="grid" packs them \
@@ -2170,6 +2171,29 @@ def _studio():
     return actions
 
 
+@tool(READ, title="Inspect a Fusion composition")
+def inspect_fusion(
+    index: Annotated[int, Field(ge=0, description="Zero-based clip index from get_resolve_state.")],
+    track: Annotated[int, Field(ge=1, description="Video track (V1 = 1).")] = 1,
+    comp_index: Annotated[int | None, Field(ge=1, description="One-based if several.")] = None,
+    fusion_tool: Annotated[str | None, Field(min_length=1, description="Exact node name.")] = None,
+    input: Annotated[str | None, Field(min_length=1, description="Exact input ID.")] = None,
+    include_values: bool = False,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=50)] = 20,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Read Fusion nodes on a timeline clip, then pass fusion_tool for inputs and drivers.
+
+    Follow next_offset to page. Set include_values on a node for static numbers, points and
+    short captions. Treat connected, keyed, expression and unknown inputs as already in use.
+    """
+    return control.perform(
+        lua_lib.snippet_inspect_fusion(index, track, comp_index, fusion_tool, input,
+                                       include_values, offset, limit),
+        None, channel)
+
+
 @tool(READ, title="Get Resolve state")
 def get_resolve_state(
     include_clips: bool = False,
@@ -3717,6 +3741,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
+    "inspect_fusion": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
     "grade_clips": _LUA_ONLY,
     "make_format_version": _LUA_ONLY,

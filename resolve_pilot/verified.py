@@ -41,6 +41,10 @@ LIVE: dict[str, LiveCheck] = {
     "run_lua": _r20("bridge", "results and errors; `return _G` does not hang. print capture and "
                               "request globals were re-checked on 21.2.0 console, not on 20.3"),
     "get_resolve_state": _r20("bridge"),
+    "inspect_fusion": LiveCheck(
+        "21.2.1 Free", "macOS", "manual",
+        "generated Lua in the Console: paged nodes, two published captions, a multiline "
+        "generator label, a point and a spline connection with keys at frames 0 and 4"),
     "import_timeline": _r20("bridge", "FCPXML from export_fcpxml; paths with spaces, # and non-ASCII; "
                                       "with plan_id a 198-clip cut passes, a wrong frame rate is named"),
     "add_markers": _r20("bridge", "seconds and frames on a 24 fps timeline; a second marker on "

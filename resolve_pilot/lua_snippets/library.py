@@ -1373,6 +1373,45 @@ def snippet_batch_markers(
 
 
 @_snippet
+def snippet_inspect_fusion(
+    index: int,
+    track: int = 1,
+    comp_index: int | None = None,
+    fusion_tool: str | None = None,
+    input: str | None = None,
+    include_values: bool = False,
+    offset: int = 0,
+    limit: int = 20,
+) -> str:
+    """List a clip's Fusion nodes or inspect one node's inputs without changing Resolve.
+
+    Clip indices match get_resolve_state. Composition indices follow Resolve (one-based).
+    The same offset and limit page either list. Values are opt-in on a named node.
+    """
+    for name, n, minimum in (("index", index, 0), ("track", track, 1),
+                             ("comp_index", 1 if comp_index is None else comp_index, 1),
+                             ("offset", offset, 0), ("limit", limit, 1)):
+        if type(n) is not int or n < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}")
+    if limit > 50:
+        raise ValueError("limit must be 1 to 50")
+    for field, value in (("fusion_tool", fusion_tool), ("input", input)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"{field} must be a non-empty string")
+    if type(include_values) is not bool:
+        raise ValueError("include_values must be a boolean")
+    if not fusion_tool and (input is not None or include_values):
+        raise ValueError("specify fusion_tool with input or include_values")
+    if input and offset:
+        raise ValueError("omit offset when selecting an exact input")
+    args = dict(index=index, track=track, comp_index=comp_index, fusion_tool=fusion_tool,
+                input=input, include_values=include_values, offset=offset, limit=limit)
+    script = Path(__file__).with_name("inspect_fusion.lua").read_text(encoding="utf-8")
+    return ("-- resolve-pilot: inspect_fusion\n" + _TIMELINE_PREAMBLE + _CLIP_ITEMS
+            + f"local args = {to_lua(args)}\n" + script)
+
+
+@_snippet
 def snippet_get_state(
     include_clips: bool = False,
     track_type: str = "video",
