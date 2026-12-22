@@ -26,7 +26,7 @@ The bridge exits after 60 idle minutes (configurable), when a newer bridge start
 ## 2. Work in a read → act → verify loop
 
 1. **Read**: `get_resolve_state(include_clips=true, include_markers=true)`.
-2. **Act** with a dedicated tool when one exists — `import_media`, `append_clips`, `remove_clips`, `import_timeline`, `add_markers`, `set_clip_color`, `apply_lut`, `queue_render`, `open_page`, `set_clip_properties` (Inspector values, clip enable), `set_tracks` (add / rename / mute / lock tracks), `export_timeline` — they return structured results on every channel.
+2. **Act** with a dedicated tool when one exists — `import_media`, `append_clips`, `remove_clips`, `import_timeline`, `add_markers`, `set_clip_color`, `apply_lut`, `queue_render`, `open_page`, `set_clip_properties` (Inspector values, speed, fades, clip enable), `set_transition`, `clip_effects`, `move_clips`, `set_tracks` (add / rename / mute / lock tracks), `export_timeline` — they return structured results on every channel.
 3. **Verify**: read the state again and compare with what you intended. Never report success you have not seen. On macOS, `screenshot_resolve` shows the Resolve window itself (dialogs, the viewer, which page is open).
 
 ### Building and changing the timeline live
@@ -37,6 +37,11 @@ Each `import_timeline` creates a *new* timeline. To change the open one:
 - **New timeline**: `append_clips(new_timeline="Cut 2", clips=[...])` (clips may be empty; an existing name is refused). `timeline="Cut 2"` appends to an existing one and makes it current.
 - **Organize media first** (optional): `import_media(paths=[...], bin="B-roll/Day 1")` returns each file's `media_pool_id`, usable in `append_clips` instead of `source`. Files already in that bin are reused.
 - **Remove**: read the track with `get_resolve_state(include_clips=true, track_type=..., track_index=...)`, ask the user, then `remove_clips(indices=[3], names=["the name shown at 3"], ripple=false)`. Mismatched names delete nothing. Check linked audio tracks afterwards.
+- **Transitions** (21.1+): `set_transition(index=3, seconds=0.5)` puts a Cross Dissolve on the cut after clip 3; `name="Push"`, `at="start"`, `remove=true`. Both clips need spare source beyond the cut: it is shortened to what there is (`shortened_from`) and refused when there is none. Sound: `track_type="audio"`.
+- **Speed and fades** (21.2+): `set_clip_properties(indices=[3], speed_percent=200)` plays the same part faster and leaves a gap; `ripple=true` closes it on every unlocked track and cuts what lies across (`others_cut`), so lock a music track first. `fade_in_seconds` / `fade_out_seconds` work on picture and sound.
+- **Move** (21.1.2+): `move_clips(indices=[3], start_seconds=42, to_track=2)`, linked sound included. Resolve would overwrite what is there; the tool refuses with `occupied_by`.
+- **Effects** (21.1.2+): `clip_effects(action="available", effect="blur")`, then `action="add"`. They keep their default settings.
+- **Silence**: never call `RippleDeleteSilence`; on Free it deletes the whole clip. Cut silence in the plan (`scan_speech`, `plan_from_transcript`).
 - **Check the result**: every appended clip comes back with the items that landed (`track`, `start_seconds`, `end_seconds`, `duration_frames`) and `warnings` where Resolve did something other than asked (length off by a frame, another position or track). Then `timeline_frames` to look at it.
 
 ## 3. run_lua

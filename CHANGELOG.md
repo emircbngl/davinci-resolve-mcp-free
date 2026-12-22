@@ -1,14 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
-Resolve's own title designs, with your words in them:
+Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.
 
+### Added
 - `list_fusion_templates` lists the title, generator, transition and effect templates installed with Resolve and in the user's folders, with the inputs that hold each one's text. It reads them from disk, so Resolve need not run.
 - `insert_fusion_template` places one installed Fusion title or generator on an upper video track as a native, editable item. Requires Resolve 21.2.1+ with `DecomposeInPlace`. Existing `add_title` calls keep their compound clip behavior. A failed insert is taken back, tracks and scratch timeline included; a wrong name comes back with similar ones. By [@Mintimate](https://github.com/Mintimate) ([#9](https://github.com/emircbngl/davinci-resolve-mcp-free/pull/9)).
 - `set_fusion_inputs` changes the text, numbers and points of a title or template on the timeline and reads them back. All or nothing: animated, connected and expression-driven inputs are refused, and text goes only to captions, never to scripts. In templates that animate letter by letter, the words are written to the modifier that holds them.
 - `inspect_fusion` reads Fusion nodes, input IDs, upstream connections and key ranges on a timeline clip, without changing it. Results are paged and control values are opt-in. Key times also come in seconds from the clip's start. By [@Mintimate](https://github.com/Mintimate) ([#10](https://github.com/emircbngl/davinci-resolve-mcp-free/pull/10)).
 - `keyframe_fusion` takes `comp_index`. With several compositions, or several Text+ and no `fusion_tool`, it now asks instead of taking the first.
+- `set_transition`: dissolves, wipes, Fusion and audio transitions on a cut or at the open end of a clip (21.1+). It looks at the spare material on both sides, moves or shortens the transition to fit, and refuses where Resolve would go through black.
+- `set_clip_properties` sets `speed_percent` (with or without `ripple`), `fade_in_seconds` and `fade_out_seconds`. A faster clip keeps showing the part it showed; `others_cut` counts what a ripple cut on other tracks.
+- `clip_effects`: list the effects Resolve has, add one to clips, take it off (21.1.2+).
+- `move_clips`: in time and between tracks, linked sound included (21.1.2+). Resolve overwrites what is in the way; this refuses and names it.
+- `add_title(editable=true)`: one title item instead of a compound clip, also for long titles, whose words, size and keys can be changed later (21.2.1+).
+- `animate_clip(mode="fusion")`: a zoom or pan keyed on the clip itself, without an extra file (21.2.2+).
+- `keyframe_fusion`, `set_fusion_inputs` and `inspect_fusion` open `add_title`'s compound titles from 21.2.2 on.
+
+### Fixed
+- `keyframe_fusion` on an input that was already animated lost the first key (it said so with `ok: false`). The old curve is now taken off first.
+
+### Measured, and built around
+- Fusion changes made by script on a video clip render in Resolve Free since 21.2.2; on 21.2.0 they did not.
+- `RippleDeleteSilence` deletes the whole clip in Resolve Free, at every threshold. There is no tool for it, and `run_lua` warns.
+- `SetSetting` refuses fractional frame rates, so on such a timeline an emptied copy of the edit is the temporary timeline for templates and editable titles (run at 29.97).
 
 ## 0.6.0
 
