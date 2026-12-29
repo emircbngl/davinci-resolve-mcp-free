@@ -295,6 +295,10 @@ Groups and macros come first. Pass an exact `fusion_tool` name from the result t
 
 ### Tool schemas and toolsets
 
+The catalogue shows each tool's lead paragraph. Use `get_workflow_guide(name="queue_render")` for the full tool notes. For a long workflow, use `get_workflow_guide(name="live-control", section="index")` and request one of the headings. For `name="traps"` you can also pass a trap ID as `section`. Omitting `section` still returns the full guide.
+
+For timeline editing and delivery, `RESOLVE_PILOT_TOOLSET=timeline` lists 18 tools. This only filters discovery. Calling a registered tool by name still works.
+
 Schemas are portable (no `$ref`, `oneOf`, `anyOf`, or `const`), so Claude, Codex, Gemini, Cursor, and other MCP clients can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `RESOLVE_PILOT_TOOLSET=core` lists these 15 tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 65. `run_lua` and `render_lua_snippet` take `args` as a JSON-object string. Set `RESOLVE_PILOT_TOOLSET` in a client's `env` where the client has one; leave it unset for `full`.
 
 Designed for agents:
