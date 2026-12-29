@@ -197,6 +197,12 @@ enabled = true
 
 Restart or reload your client after editing its config file; `resolve-pilot` should appear in the MCP tool list.
 
+### Following a render job
+
+Keep the `job_id` returned by `queue_render`. When `start=true`, `started` reports whether Resolve accepted the request. A refused start returns `ok=false` and the queued ID so you can inspect it without submitting a duplicate.
+
+Use `render_status(job_id=..., wait_seconds=20)` to follow one job. Check `succeeded` for success. Failure and cancellation are terminal too. A missing ID returns `status="missing"`. Without a job ID the tool still lists every job and `done` means the queue is idle, including an empty queue.
+
 ### Tool timeouts
 
 Local Whisper transcription, preview rendering, scene/quality analysis on long recordings, and large timeline or media imports can run for several minutes, whereas many MCP clients default to a **60-second** per-tool timeout:

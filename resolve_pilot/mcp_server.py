@@ -3800,24 +3800,42 @@ RENDER_STATUS_MAX_WAIT = 45.0   # per call, inside the 60 s tool timeout many MC
 
 @tool(READ, title="Render status")
 def render_status(
-    wait_seconds: Annotated[float, Field(ge=0, le=3600, description=(
-        "Keep polling until Resolve stops rendering or this many seconds pass (at most "
-        f"{RENDER_STATUS_MAX_WAIT:g} per call; call again while `done` is false); 0 = just look."))] = 0.0,
+    wait_seconds: Annotated[float, Field(ge=0, le=3600)] = 0.0,
     channel: Channel = "auto",
+    job_id: Annotated[str | None, Field(min_length=1)] = None,
 ) -> dict[str, Any]:
-    """Render queue: every job's status, percent done and time left, and whether Resolve is
-    rendering. Call after queue_render(start=true) to know when the file is ready."""
-    import time
+    """Poll up to 45s. Without job_id, done means queue idle. For one job check succeeded.
+
+    With job_id, done means terminal (including failure and cancellation). A missing
+    job or an idle queue with a Ready job does not establish successful completion.
+    """
+    if job_id is not None and not job_id.strip():
+        raise ValueError("A non-empty job_id is required")
     deadline = time.monotonic() + min(wait_seconds, RENDER_STATUS_MAX_WAIT)
+    code = lua_lib.snippet_render_status(job_id)
     while True:
-        out = control.perform(lua_lib.snippet_render_status(),
-                              lambda: _studio().render_jobs_status(), channel)
-        if out.get("channel") == "manual" or not out.get("rendering") or time.monotonic() >= deadline:
-            break
+        out = control.perform(code, lambda: _studio().render_jobs_status(job_id), channel)
+        if out.get("channel") == "manual":
+            return out
+        busy = bool(out.get("rendering"))
+        if job_id is None:
+            # Existing clients use done to wait for the queue to become idle.
+            out["done"] = not busy
+        else:
+            if not out.get("ok"):
+                return out
+            jobs = out.get("jobs") or []
+            if not jobs:
+                return dict(out, ok=False, job_id=job_id, status="missing", done=False, succeeded=None)
+            status = jobs[0].get("status") or "unknown"
+            state = status.lower()
+            success = state in ("complete", "completed")
+            failure = state in ("failed", "cancelled", "canceled", "error")
+            out.update(status=status, queue_idle=not busy, done=success or failure,
+                       succeeded=success if success or failure else None, ok=not failure)
+        if out["done"] or not busy or time.monotonic() >= deadline:
+            return out
         time.sleep(min(2.0, max(0.1, deadline - time.monotonic())))
-    if out.get("channel") != "manual":
-        out["done"] = not out.get("rendering")
-    return out
 
 
 @tool(READ, title="Screenshot Resolve (macOS)")
