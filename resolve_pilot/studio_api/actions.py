@@ -192,6 +192,7 @@ def resolve_state(
     track_index: int = 1,
     include_markers: bool = False,
     max_clips: int = 200,
+    offset: int = 0,
 ) -> dict[str, Any]:
     """Project / timeline snapshot in the same shape as the `get_state` snippet."""
     r = get_resolve()
@@ -240,9 +241,9 @@ def resolve_state(
         ]
     if include_clips:
         all_items = tl.GetItemListInTrack(track_type, int(track_index)) or []
-        items = [it for it in all_items if not _is_transition(it)]
+        items = all_items if track_type == "subtitle" else [it for it in all_items if not _is_transition(it)]
         clips = []
-        for i, it in enumerate(items[:max_clips]):
+        for i, it in enumerate(items[offset:offset + max_clips], offset):
             mpi = _try(it.GetMediaPoolItem)
             clips.append({
                 "index": i,
@@ -257,6 +258,9 @@ def resolve_state(
             })
         cur["track"] = f"{track_type} {track_index}"
         cur["clip_count"] = len(items)
+        cur.update(offset=offset, returned=len(clips), truncated=offset + len(clips) < len(items))
+        if cur["truncated"]:
+            cur["next_offset"] = offset + len(clips)
         cur["transition_count"] = len(all_items) - len(items)
         cur["clips"] = clips
     state["current_timeline"] = cur

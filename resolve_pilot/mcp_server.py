@@ -2205,14 +2205,15 @@ def get_resolve_state(
     track_index: Annotated[int, Field(ge=1)] = 1,
     include_markers: bool = False,
     channel: Channel = "auto",
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=1000)] = 200,
 ) -> dict[str, Any]:
-    """What is open in Resolve: project, timelines, current timeline (fps, duration, tracks,
-    markers) and optionally the clips on one track with their timeline positions.
+    """Read project and timeline. For clips on one track follow next_offset until truncated is false.
 
     Use it to read the timeline fps before frame math and to verify every change you make.
     """
     args = dict(include_clips=include_clips, track_type=track_type, track_index=track_index,
-                include_markers=include_markers)
+                include_markers=include_markers, offset=offset, max_clips=limit)
     if control.choose_channel(channel) == "manual":
         return {
             "channel": "manual",

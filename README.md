@@ -275,6 +275,10 @@ Nothing is written if one of the inputs is animated, driven by another tool or n
 
 Use `kind="generator"` for a Fusion generator. Omit `track` for the lowest free enabled, unlocked track and `duration_seconds` for the template's own length. The whole range must fit within the edit. The tool inserts on a temporary timeline, appends its video and decomposes the new nest. Check `native` and the returned track and index, then look at `timeline_frames`. A failed insert is taken back: the edit, its tracks and the media pool are as before. Only if that fails too is `check_before_retry` set; then inspect the destination first, and keep the `scratch_timeline` it names.
 
+### Read one track in pages
+
+Call `get_resolve_state(include_clips=true, track_type="subtitle", track_index=1, limit=50)`. The default is still 200 clips. If `current_timeline.truncated` is true, repeat the call with `offset` set to `next_offset`. Keep the project, timeline and track unchanged while paging. The zero-based clip index stays relative to the complete track. `clip_count` is the total and `returned` is the page size.
+
 ### Inspect a Fusion title or composition
 
 First look up the video clip with `get_resolve_state(include_clips=true)`. Run `inspect_fusion` with the same one-based track and zero-based clip index. For the first clip on V3:
