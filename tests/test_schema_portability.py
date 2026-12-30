@@ -161,6 +161,15 @@ def test_full_toolset_is_the_default_and_matches_capabilities(monkeypatch):
     assert _names() == full
 
 
+def test_timeline_toolset_is_complete_and_smaller(monkeypatch):
+    original_size = len(json.dumps(_listed()))
+    monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "timeline")
+    assert _names() == list(mcp_server.TIMELINE_TOOLS)
+    assert set(_names()) == set(mcp_server.capabilities()["tools"])
+    assert len(json.dumps(_listed())) < original_size // 2
+    assert {"append_clips", "timeline_frames", "queue_render", "render_status"} <= set(_names())
+
+
 def test_unknown_toolset_names_the_variable(monkeypatch):
     monkeypatch.setenv("RESOLVE_PILOT_TOOLSET", "tiny")
     with pytest.raises(ValueError, match="RESOLVE_PILOT_TOOLSET"):
@@ -181,6 +190,43 @@ def test_server_instructions_do_not_name_a_client():
     assert "claude" not in mcp_server.INSTRUCTIONS.lower()
     assert "claude" not in json.dumps(mcp_server._PLATFORM_NOTES).lower()
     assert "RESOLVE_PILOT_TOOLSET" in mcp_server.INSTRUCTIONS
+
+
+def test_tool_details_are_available_on_demand():
+    tools = asyncio.run(mcp_server.mcp.list_tools())
+    assert len(mcp_server.INSTRUCTIONS) < 600
+    assert sum(len(t.description or "") for t in tools) < 10_000
+    for tool in tools:
+        doc = mcp_server.get_workflow_guide(name=tool.name)["guide"]
+        assert doc and tool.description == " ".join(doc.partition("\n\n")[0].splitlines())
+    short = next(t.description for t in tools if t.name == "setup_bridge")
+    assert len(mcp_server.get_workflow_guide("setup_bridge")["guide"]) > len(short)
+
+
+def test_short_descriptions_keep_the_warnings_that_prevent_damage():
+    """A client that never opens the guide still has to see these."""
+    short = {t.name: t.description for t in asyncio.run(mcp_server.mcp.list_tools())}
+    for name, *phrases in (
+        ("run_lua", "change or delete anything", "confirm destructive steps", "result.ok"),
+        ("reset_console", "are lost", "not stopped"),
+        ("remove_clips", "confirm with the user", "pass `names`"),
+        ("resolve_pilot_status", "nothing has run", "lua_code"),
+        ("import_timeline", "plan_check.ok"),
+        ("move_clips", "Transitions", "read the timeline again"),
+        ("apply_lut", "Replaces the LUT", "confirm with the user"),
+        ("grade_clips", "checkpoint first"),
+        ("edit_markers", "cannot be undone", "confirm with the user"),
+        ("send_keystroke", "confirm delete or overwrite"),
+        ("menu_pick", "delete or overwrite"),
+        ("set_clip_properties", "mismatched"),
+        ("set_fusion_inputs", "mismatched"),
+        ("insert_fusion_template", "check_before_retry"),
+        ("add_subtitles", "plan_id"),
+        ("queue_render", "before retrying"),
+        ("manage_projects", "confirm the switch"),
+    ):
+        for phrase in phrases:
+            assert phrase in short[name], (name, phrase)
 
 
 def test_schema_compaction_failures_are_logged(capsys, monkeypatch):
