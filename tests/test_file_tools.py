@@ -186,10 +186,21 @@ def test_stabilize_takes_out_most_of_the_shake(tmp_path):
     assert probe_media(out["path"]).video_codec == "prores"
     assert out["duration_seconds"] == pytest.approx(2.4)
 
-    def shake(path):
-        f = [_gray(path, n, 160, 90) for n in range(15, 35)]
-        return sum(abs(a - b) for x, y in zip(f, f[1:]) for a, b in zip(x, y))
-    assert shake(out["path"]) < shake(src) * 0.5
+    def moved(path):
+        """Pixels the picture moves sideways from frame to frame, on average. (Pixel differences
+        would also count the sharpening and scaling, which vary with the ffmpeg version.)"""
+        columns = []
+        for n in range(15, 35):
+            f = _gray(path, n, 640, 36)
+            columns.append([sum(f[x::640]) / 36 for x in range(640)])
+        steps = []
+        for a, b in zip(columns, columns[1:]):
+            steps.append(abs(min(range(-30, 31), key=lambda d: sum(
+                abs(a[x] - b[x + d]) for x in range(30, 610)))))
+        return sum(steps) / len(steps)
+    before, after = moved(src), moved(out["path"])
+    print(before, after)
+    assert before > 5 and after < before * 0.25
 
 
 @needs_ffmpeg
