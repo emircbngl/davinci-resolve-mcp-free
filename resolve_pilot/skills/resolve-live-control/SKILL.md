@@ -26,7 +26,7 @@ The bridge exits after 60 idle minutes (configurable), when a newer bridge start
 ## 2. Work in a read → act → verify loop
 
 1. **Read**: `get_resolve_state(include_clips=true, include_markers=true)`.
-2. **Act** with a dedicated tool when one exists — `import_media`, `append_clips`, `remove_clips`, `import_timeline`, `add_markers`, `set_clip_color`, `apply_lut`, `queue_render`, `open_page`, `set_clip_properties` (Inspector values, speed, fades, clip enable), `set_transition`, `clip_effects`, `move_clips`, `ripple_shift`, `set_tracks` (add / rename / mute / lock tracks), `export_timeline` — they return structured results on every channel.
+2. **Act** with a dedicated tool when one exists — `import_media`, `append_clips`, `remove_clips`, `import_timeline`, `add_markers`, `set_clip_color`, `apply_lut`, `queue_render`, `open_page`, `set_clip_properties` (Inspector values, speed, fades, clip enable), `set_transition`, `clip_effects`, `move_clips`, `ripple_shift`, `set_tracks` (add / rename / mute / lock tracks), `export_timeline`, `media_pool`, `edit_media_pool` — they return structured results on every channel.
 3. **Verify**: read the state again and compare with what you intended. Never report success you have not seen. On macOS, `screenshot_resolve` shows the Resolve window itself (dialogs, the viewer, which page is open).
 
 ### Building and changing the timeline live
@@ -36,6 +36,7 @@ Each `import_timeline` creates a *new* timeline. To change the open one:
 - **Add shots**: `append_clips(clips=[{"source": "/abs/drone.mov", "in_seconds": 12, "out_seconds": 17, "track": 2, "media": "video", "record_seconds": 30}])`. Ranges are in *source* seconds (Resolve converts them with the clip's own fps; the out point is exclusive). Omit `record_seconds` to append after the track's last clip; omit `track` for track 1; `media` picks video, audio or both. Files not in the media pool are imported on the fly. When you place clips one right after the other with `record_seconds`, pass `close_gaps=true`: a 30 fps range on a 24 fps timeline otherwise ends a frame before or after the next one starts.
 - **New timeline**: `append_clips(new_timeline="Cut 2", clips=[...])` (clips may be empty; an existing name is refused). `timeline="Cut 2"` appends to an existing one and makes it current.
 - **Organize media first** (optional): `import_media(paths=[...], bin="B-roll/Day 1")` returns each file's `media_pool_id`, usable in `append_clips` instead of `source`. Files already in that bin are reused.
+- **Tidy the media pool**: `media_pool(find="unused")` (also `missing`, `duplicates`) lists clips with their `media_pool_id`; read its `note` before calling a clip unused. `edit_media_pool(action="move", media_pool_ids=[...], bin="Unused")` puts them aside; nothing is deleted. `action="sort", by=["date", "camera"]` and `action="link_proxy", proxy_path="/abs/proxies"` show a plan first: show it to the user, then repeat with `preview=false`. `action="set"` writes metadata (`[{"field": "Scene", "value": "2"}]`) and flags.
 - **Remove**: read the track with `get_resolve_state(include_clips=true, track_type=..., track_index=...)`, ask the user, then `remove_clips(indices=[3], names=["the name shown at 3"], ripple=false)`. Mismatched names delete nothing. Check linked audio tracks afterwards.
 - **Transitions** (21.1+): `set_transition(index=3, seconds=0.5)` puts a Cross Dissolve on the cut after clip 3; `name="Push"`, `at="start"`, `remove=true`. Both clips need spare source beyond the cut: it is shortened to what there is (`shortened_from`) and refused when there is none. Sound: `track_type="audio"`.
 - **Speed and fades** (21.2+): `set_clip_properties(indices=[3], speed_percent=200)` plays the same part faster and leaves a gap; `ripple=true` closes it on every unlocked track and cuts what lies across (`others_cut`), so lock a music track first. `fade_in_seconds` / `fade_out_seconds` work on picture and sound.
@@ -93,7 +94,7 @@ return out
 - Render: `GetRenderPresetList()`, `LoadRenderPreset(name)`, `SetRenderSettings({TargetDir = "/path", CustomName = "name"})`, `AddRenderJob()`, `StartRendering(jobId)`, `IsRenderingInProgress()`, `GetRenderJobStatus(jobId)`
 
 **MediaPool** (`rp.media_pool()`)
-- `GetRootFolder()`, `GetCurrentFolder()`, `SetCurrentFolder(folder)`, `AddSubFolder(parent, name)`
+- `GetRootFolder()`, `GetCurrentFolder()`, `SetCurrentFolder(folder)`, `AddSubFolder(parent, name)`, `MoveClips({items}, folder)`
 - `ImportMedia({"/abs/a.mov", "/abs/b.wav"})` → list of MediaPoolItems
 - `CreateEmptyTimeline(name)`, `CreateTimelineFromClips(name, {item1, item2})`
 - `AppendToTimeline({{mediaPoolItem = item, startFrame = 0, endFrame = 48, trackIndex = 1, mediaType = 1, recordFrame = 86400}})` — frames of the source clip at its own fps, `endFrame` exclusive, appended to the current timeline; `mediaType` 1 = video only, 2 = audio only; `recordFrame` is a timeline frame. Returns the new TimelineItems. Prefer the `append_clips` tool
@@ -103,7 +104,7 @@ return out
 
 **Folder**: `GetClipList()`, `GetSubFolderList()`, `GetName()`
 
-**MediaPoolItem**: `GetName()`, `GetClipProperty("File Path"|"FPS"|"Frames"|"Duration"|"Resolution")`, `SetClipColor(color)`, `AddMarker(frame, color, name, note, duration)`, `GetMarkers()`
+**MediaPoolItem**: `GetName()`, `GetClipProperty("File Path"|"FPS"|"Frames"|"Duration"|"Resolution")`, `SetClipColor(color)`, `AddMarker(frame, color, name, note, duration)`, `GetMarkers()`, `GetMetadata(field)`, `SetMetadata(field, value)`, `AddFlag(color)`, `GetFlagList()`, `ClearFlags("All")`, `LinkProxyMedia(path)`, `UnlinkProxyMedia()`
 
 **Timeline** (`rp.timeline()`)
 - `GetName()`, `SetName(name)`, `GetStartFrame()`, `GetEndFrame()`, `GetStartTimecode()`, `GetCurrentTimecode()`, `SetCurrentTimecode("01:00:10:00")`, `GetSetting(key)`

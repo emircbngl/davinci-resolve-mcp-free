@@ -3193,6 +3193,61 @@ return {{ok = failed == 0, bin = try(folder, "GetName"), bins_created = created,
 """
 
 
+MEDIA_POOL_ACTIONS = ("read", "set", "move", "link_proxy", "unlink_proxy")
+
+
+@_snippet
+def snippet_media_pool(
+    action: str = "read",
+    ids: list[str] | None = None,
+    bin: str | None = None,
+    usage: bool = True,
+    metadata: list | None = None,
+    flags: list[str] | None = None,
+    clear_flags: bool = False,
+    moves: list[dict] | None = None,
+    links: list[dict] | None = None,
+    print_rows: bool = False,
+) -> str:
+    """Media pool clips: read them, or change the chosen ones (ids, or a bin with its sub-bins).
+
+    action: read (metadata = field names to add, [] = all of them), set (metadata =
+    [{field, value}], flags, clear_flags), move (moves = [{bin, ids}]), link_proxy
+    (links = [{id, path}]), unlink_proxy.
+    """
+    action = _pick(action, MEDIA_POOL_ACTIONS, "action")
+    if ids is not None and bin is not None:
+        raise ValueError("Choose clips by ids or by bin, not both")
+    if ids is not None and not ids:
+        raise ValueError("ids is empty")
+    if action in ("set", "unlink_proxy") and ids is None and bin is None:
+        raise ValueError(f"{action} needs to know which clips: ids or a bin")
+    args: dict[str, Any] = dict(
+        action=action, bin=normalize_bin(bin),
+        ids=None if ids is None else list(dict.fromkeys(str(i) for i in ids)))
+    if action == "read":
+        args.update(usage=bool(usage), print=bool(print_rows),
+                    metadata=None if metadata is None else [str(m) for m in metadata])
+    elif action == "set":
+        rows = [{"field": str(m["field"]).strip(), "value": str(m["value"])} for m in metadata or []]
+        if not all(r["field"] for r in rows):
+            raise ValueError("every metadata entry needs a field name")
+        args.update(metadata=rows, clear_flags=bool(clear_flags),
+                    flags=list(dict.fromkeys(_pick(f, MARKER_COLORS, "flag color") for f in flags or [])))
+        if not (rows or args["flags"] or clear_flags):
+            raise ValueError("Nothing to set: pass metadata, add_flags or clear_flags")
+    elif action == "move":
+        args["moves"] = [{"bin": normalize_bin(m["bin"]), "ids": [str(i) for i in m["ids"]]} for m in moves or []]
+        if not any(m["bin"] and m["ids"] for m in args["moves"]):
+            raise ValueError("move needs a bin and clips")
+    elif action == "link_proxy":
+        args["links"] = [{"id": str(x["id"]), "path": str(x["path"])} for x in links or []]
+        if not args["links"]:
+            raise ValueError("link_proxy needs links")
+    return _script("media_pool", args, f"-- resolve-pilot: media_pool {action}\n", _PROJECT_PREAMBLE,
+                   _media_pool_fns())
+
+
 @_snippet
 def snippet_append_clips(
     clips: list[dict],

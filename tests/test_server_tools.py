@@ -58,6 +58,8 @@ EXPECTED_TOOLS = {
     "group_clips", "clip_takes", "mark_in_out", "render_versions", "manage_renders",
     # colour
     "grade_versions", "color_groups", "color_nodes", "save_grade",
+    # media pool
+    "media_pool", "edit_media_pool",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
