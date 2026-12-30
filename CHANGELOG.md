@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `mix_audio` with ffmpeg 6: the music fell silent for seconds at a time when ducking was on. CI now also runs the tests with ffmpeg 6.
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.
