@@ -52,3 +52,34 @@ def get_workflow(name: str) -> str:
             return body
     available = ", ".join(w["name"] for w in list_workflows())
     raise ValueError(f"Unknown workflow {name!r}. Available: {available}")
+
+
+def guide_section(text: str, section: str) -> dict:
+    """Keep headings inside fenced code or nested inside a section with their parent."""
+    parts = []
+    fence = None
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            token = stripped[:3]
+            if fence is None:
+                fence = token
+            elif token == fence:
+                fence = None
+        if not fence and line.startswith("## "):
+            parts.append((line[3:].strip(), i))
+    if not parts:
+        parts = [("Overview", 0)]
+    if section == "index":
+        return {"sections": [title for title, _ in parts]}
+    key = section.strip().casefold()
+    found = []
+    for (title, start), (_, end) in zip(parts, parts[1:] + [("", len(lines))]):
+        # The known-traps ledger prints a stable ID just below the heading.
+        label = lines[start + 1] if start + 1 < end else ""
+        if key == title.casefold() or label.casefold().startswith(f"`{key}` · "):
+            found.append("\n".join(lines[start:end]).strip())
+    if len(found) != 1:
+        raise ValueError("Unknown or ambiguous section. Use section='index' for headings.")
+    return {"guide": found[0]}
