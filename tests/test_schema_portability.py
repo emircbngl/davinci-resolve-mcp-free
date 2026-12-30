@@ -220,6 +220,7 @@ def test_short_descriptions_keep_the_warnings_that_prevent_damage():
         ("set_clip_properties", "mismatched"),
         ("set_fusion_inputs", "mismatched"),
         ("insert_fusion_template", "check_before_retry"),
+        ("duplicate_title", "shared", "check_before_retry"),
         ("add_subtitles", "plan_id"),
         ("queue_render", "before retrying"),
         ("manage_projects", "confirm the switch"),

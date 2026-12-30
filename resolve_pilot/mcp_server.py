@@ -3152,6 +3152,30 @@ def add_title(
         None, channel, timeout=45.0)
 
 
+@tool(EDIT_RESOLVE, title="Duplicate a title")
+def duplicate_title(
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
+    start_seconds: Annotated[float, Field(ge=0, description="Where the copy starts, from the timeline start.")],
+    track: Annotated[int, Field(ge=1, description="Video track the title is on.")] = 2,
+    to_track: Annotated[int | None, Field(ge=2, description=(
+        "Video track for the copy; omit for the lowest free one above V1 (added if needed)."))] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Lay a copy of a title that is on the timeline down at another time, without moving or
+    cutting anything else. If `shared` is set (add_title's compounds), changing the words of one
+    changes both. If `check_before_retry` is set, inspect that track before trying again.
+
+    A native title, template or generator (`native`) comes with its animation and Inspector
+    settings, and the copy is changed by itself with set_fusion_inputs (Resolve 21.2.1+; it
+    has to end within the timeline). A compound title of add_title is laid down again from the
+    media pool (`shared`): changing the words of one changes both. `not_copied` names Inspector
+    settings that did not come along. Check with timeline_frames.
+    """
+    return control.perform(
+        lua_lib.snippet_duplicate_title(track, index, start_seconds, to_track), None, channel, timeout=55.0)
+
+
 class OverlayPlace(BaseModel):
     start_seconds: float = Field(ge=0, description="Where it starts, from the timeline start.")
     track: int | None = Field(None, ge=2, description="Video track; default the lowest free one above V1.")
@@ -3868,6 +3892,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
+    "duplicate_title": _LUA_ONLY,
     "set_fusion_inputs": _LUA_ONLY,
     "inspect_fusion": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,

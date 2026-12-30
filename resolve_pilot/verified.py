@@ -185,6 +185,8 @@ NOT_YET: dict[str, str] = {
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
                        "(Studio-only); scene cut detection was not opened (-1743)",
+    "duplicate_title": "tested against the mock only; a native title goes the way of "
+                       "insert_fusion_template, from a copy of the timeline",
 }
 
 UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "
