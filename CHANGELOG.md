@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- README: a quick start with uv, install buttons for Cursor and VS Code, a table of what works on which Resolve, and pictures.
+
+### Fixed
+- macOS: ffmpeg from Homebrew or MacPorts is found when the MCP client was opened from the Dock and passes on a PATH without their folders.
+- The hint for a missing transcription engine covers installs made with uv and from PyPI, not only a checkout.
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.
