@@ -976,3 +976,13 @@ the project "resolve-pilot-21" only. Library and preferences backed up first.
 - The live run found what the mock could not: two groups in one template, and a second set of keys
   losing its first one (in 0.6.0's keyframe_fusion too). Both fixed, and the mock now does the same.
 - Not run: Studio-only effects on Free (watermark or dialog), 23.976 fps, Windows.
+
+# mix_audio: music dropping out with ffmpeg 6 (2026-12-30)
+
+- [x] Reproduce with ffmpeg 6.1.1: in a 12 s mix the music is gone from about 9 s on.
+- [x] Resample to 48 kHz after each dynamic loudnorm that feeds the mix.
+- [x] The test checks the music in every pause; a CI job runs the suite with ffmpeg 6.
+
+## Review
+- Only ducking was affected: with `ducking="off"` the music was level before the fix too.
+- Checked at 12, 30 and 61 s, with looped and longer songs, 44.1 and 48 kHz, all three duckings.

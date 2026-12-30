@@ -28,6 +28,21 @@ jobs:
       - run: ruff check .
       - run: pytest -q
 
+  # ubuntu-latest installs ffmpeg 8. Many users still have 6, whose filters behave differently.
+  ffmpeg6:
+    name: ffmpeg 6
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg luajit
+      # Fails if the image ever moves on, so this job cannot quietly test another version.
+      - run: ffmpeg -version | grep "^ffmpeg version 6\."
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
   macos:
     name: macOS
     runs-on: macos-latest
