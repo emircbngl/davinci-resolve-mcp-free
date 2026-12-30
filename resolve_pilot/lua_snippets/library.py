@@ -169,6 +169,31 @@ local function clip_items(tl, kind, index)
 end
 """
 
+# For the colour tools, after _CLIP_ITEMS: the clips a call is about (every clip of the track
+# without indices), or nil and what is wrong; and the one way they report a failure.
+_TARGET_CLIPS = """\
+local function target_clips(track, indices)
+  local items, list = clip_items(timeline, "video", track), {}
+  if #items == 0 then return nil, "V" .. track .. " has no clips" end
+  if not indices then
+    for i, it in ipairs(items) do list[i] = {index = i - 1, item = it} end
+    return list
+  end
+  for i, index in ipairs(indices) do
+    if not items[index + 1] then
+      return nil, "V" .. track .. " has no clip " .. index .. " (it has " .. #items .. "). Nothing was changed"
+    end
+    list[i] = {index = index, item = items[index + 1]}
+  end
+  return list
+end
+local function failed(out, message)
+  out.error = message
+  print("[resolve-pilot] " .. message)
+  return out
+end
+"""
+
 # since(21, 2, 2): is this Resolve that version or later?
 _SINCE = """\
 local function since(...)
@@ -1374,6 +1399,92 @@ if playhead then timeline:SetCurrentTimecode(playhead) end
 if not on_page and page then resolve:OpenPage(page) end
 return {{ok = true, timeline = timeline:GetName(), track = {int(track)}, cdl = cdl, copied_from = copy_from, clips = rows}}
 """
+
+
+def _clip_choice(track: int, indices: list[int] | None) -> dict[str, Any]:
+    if int(track) < 1 or (indices is not None and (not indices or min(int(i) for i in indices) < 0)):
+        raise ValueError("track is 1 or higher; indices are 0 or higher, or None for every clip")
+    return dict(track=int(track), indices=None if indices is None else sorted({int(i) for i in indices}))
+
+
+def _named(action: str, **names: str | None) -> dict[str, str]:
+    """The names an action needs, stripped; a missing one is an error that says which."""
+    out = {k: (v or "").strip() for k, v in names.items()}
+    missing = [k for k, v in out.items() if not v]
+    if missing:
+        raise ValueError(f"{action} needs {' and '.join(missing)}")
+    return out
+
+
+@_snippet
+def snippet_grade_versions(action: str = "list", name: str | None = None, new_name: str | None = None,
+                           kind: str = "local", track: int = 1, indices: list[int] | None = None) -> str:
+    """Grade versions of clips: list, add, load, rename, delete. kind: local (the clip's own) or
+    remote (shared by every clip of the same source). indices: 0-based; None = every clip."""
+    action = _pick(action, ("list", "add", "load", "rename", "delete"), "action")
+    names = {} if action == "list" else _named(action, name=name)
+    if action == "rename":
+        names |= _named(action, new_name=new_name)
+    args = dict(action=action, kind=_pick(kind, ("local", "remote"), "kind"), **names,
+                **_clip_choice(track, indices))
+    return _script("grade_versions", args, "-- resolve-pilot: grade_versions\n", _TIMELINE_PREAMBLE,
+                   _CLIP_ITEMS, _TARGET_CLIPS)
+
+
+@_snippet
+def snippet_color_groups(action: str = "list", group: str | None = None, new_name: str | None = None,
+                         track: int = 1, indices: list[int] | None = None) -> str:
+    """Colour groups: list, assign clips (makes the group if needed), unassign, rename, delete.
+    indices: 0-based clip indices; None = every clip on the track."""
+    action = _pick(action, ("list", "assign", "unassign", "rename", "delete"), "action")
+    names = {} if action in ("list", "unassign") else _named(action, group=group)
+    if action == "rename":
+        names |= _named(action, new_name=new_name)
+    args = dict(action=action, **names, **_clip_choice(track, indices))
+    return _script("color_groups", args, "-- resolve-pilot: color_groups\n", _TIMELINE_PREAMBLE,
+                   _CLIP_ITEMS, _TARGET_CLIPS)
+
+
+@_snippet
+def snippet_color_nodes(action: str = "list", nodes: list[int] | None = None, label: str | None = None,
+                        track: int = 1, indices: list[int] | None = None) -> str:
+    """The colour nodes of clips: list, or enable / disable them by number or by label.
+    indices: 0-based clip indices; None = every clip on the track."""
+    action = _pick(action, ("list", "enable", "disable"), "action")
+    label = (label or "").strip() or None
+    if action != "list" and bool(nodes) == bool(label):
+        raise ValueError(f"{action} needs nodes or label (one of them)")
+    if nodes and min(int(n) for n in nodes) < 1:
+        raise ValueError("nodes are 1 or higher")
+    args = dict(action=action, nodes=sorted({int(n) for n in nodes}) if nodes else None, label=label,
+                **_clip_choice(track, indices))
+    return _script("color_nodes", args, "-- resolve-pilot: color_nodes\n", _TIMELINE_PREAMBLE,
+                   _CLIP_ITEMS, _TARGET_CLIPS)
+
+
+LUT_TYPES = {"cube17": "EXPORT_LUT_17PTCUBE", "cube33": "EXPORT_LUT_33PTCUBE",
+             "cube65": "EXPORT_LUT_65PTCUBE", "vlt": "EXPORT_LUT_PANASONICVLUT"}
+
+
+@_snippet
+def snippet_save_grade(index: int, track: int = 1, to: str = "still", out_path: str | None = None,
+                       lut_format: str = "cube33", album: str | None = None, label: str | None = None) -> str:
+    """Keep a clip's grade: a still in the gallery (album, label), a .drx or a LUT.
+    out_path: the LUT's file, or for a .drx the folder Resolve writes it into."""
+    to = _pick(to, ("still", "drx", "lut"), "to")
+    lut_format = _pick(lut_format, tuple(LUT_TYPES), "lut_format")
+    if to != "still" and not out_path:
+        raise ValueError(f"{to} needs out_path")
+    if to != "still" and (album or label):
+        raise ValueError("album and label are for to='still'")
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    path = os.path.expanduser(out_path) if out_path else None
+    args = {"as": to, "track": int(track), "index": int(index), "lut_type": LUT_TYPES[lut_format],
+            "path": path if to == "lut" else None, "dir": path if to == "drx" else None,
+            "album": (album or "").strip() or None, "label": (label or "").strip() or None}
+    return _script("save_grade", args, "-- resolve-pilot: save_grade\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS,
+                   _TIMECODE_FN, _CLIP_ITEMS, _TARGET_CLIPS)
 
 
 ASPECTS = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1920, 1080)}

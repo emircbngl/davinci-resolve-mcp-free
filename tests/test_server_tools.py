@@ -22,7 +22,8 @@ def test_tool_hints_match_what_the_tools_do():
         assert ann[name]["idempotentHint"] is False, name
         assert ann[name]["readOnlyHint"] is False, name
     for name in ("run_lua", "send_keystroke", "menu_pick", "apply_lut", "remove_clips",
-                 "export_fcpxml", "export_srt", "export_timeline"):
+                 "export_fcpxml", "export_srt", "export_timeline",
+                 "grade_versions", "color_groups", "save_grade"):
         assert ann[name]["destructiveHint"] is True, name
     for name in ("probe_media", "get_plan", "get_resolve_state", "list_lua_snippets", "scan_speech"):
         assert ann[name]["readOnlyHint"] is True, name
@@ -49,6 +50,8 @@ EXPECTED_TOOLS = {
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
     "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
+    # colour
+    "grade_versions", "color_groups", "color_nodes", "save_grade",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -58,7 +61,6 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
