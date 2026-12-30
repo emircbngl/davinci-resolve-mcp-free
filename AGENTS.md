@@ -25,7 +25,7 @@ RESOLVE_PILOT_CONSOLE=off .venv/bin/pytest -q
 
 - **Never touch a live DaVinci Resolve instance** during automated tests or CI.
 - Tests isolate state via `RESOLVE_PILOT_HOME`, `RESOLVE_PILOT_BRIDGE_DIR`, and `RESOLVE_PILOT_SCRIPTS_DIR` fixtures (`tests/conftest.py`).
-- CI (`.github/workflows/ci.yml`) runs on Linux and macOS across both `mcp` SDK majors (`mcp>=1.27,<2` and `mcp>=2,<3`) with no live DaVinci Resolve installed; transcription tests run against a mock engine.
+- CI (`.github/workflows/ci.yml`) runs on Linux (Python 3.11 and 3.13, each with both `mcp` SDK majors: `mcp>=1.27,<2` and `mcp>=2,<3`), macOS and Windows, with no live DaVinci Resolve installed. Windows has no `luajit` there, so the bridge tests are skipped on it; transcription tests run against a mock engine.
 
 ## Linting and Packaging Checks
 
