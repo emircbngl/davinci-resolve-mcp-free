@@ -48,6 +48,9 @@ def test_the_mix_lands_on_the_target_and_the_music_ducks_under_speech(tmp_path):
     assert silent - speaking >= 6.0, (speaking, silent)
     # The song was 5 s and looped: the music is still there at 11 s.
     assert _rms(out["path"], 11.3, 0.4, 200) > -40
+    # And it comes back in every pause: ffmpeg 6 dropped it for seconds at a time.
+    pauses = [_rms(out["path"], t + 0.5, 0.4, 200) for t in range(1, 12, 2)]
+    assert max(pauses) - min(pauses) < 3.0, pauses
 
 
 def test_ducking_off_keeps_the_music_level(tmp_path):
