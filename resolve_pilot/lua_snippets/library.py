@@ -1181,6 +1181,27 @@ def snippet_move_clips(indices: list[int], track: int = 1, track_type: str = "vi
                    _CLIP_ITEMS)
 
 
+@_snippet
+def snippet_ripple_shift(from_seconds: float, by_seconds: float, tracks: list[str] | None = None,
+                         linked: bool = True) -> str:
+    """Move every clip that starts at or after from_seconds by by_seconds, on all video and audio
+    tracks or on the given ones ("V1", "A2"). Refuses instead of overwriting (Resolve 21.1.2+)."""
+    if not (math.isfinite(from_seconds) and from_seconds >= 0):
+        raise ValueError("from_seconds must be 0 or higher")
+    if not (math.isfinite(by_seconds) and by_seconds != 0):
+        raise ValueError("by_seconds must be a number other than 0 (negative = earlier)")
+    places = None
+    if tracks is not None:
+        found = [re.fullmatch(r"([VA])([1-9]\d*)", str(t).strip().upper()) for t in tracks]
+        if not found or None in found:
+            raise ValueError('tracks are named like "V1" or "A2"; omit tracks for all of them')
+        places = [list(p) for p in dict.fromkeys(
+            ("video" if m[1] == "V" else "audio", int(m[2])) for m in found)]
+    args = {"from": float(from_seconds), "by": float(by_seconds), "tracks": places, "linked": bool(linked)}
+    return _script("move_clips", args, "-- resolve-pilot: ripple_shift\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS,
+                   _CLIP_ITEMS)
+
+
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
     """Where make_overlay's file goes: the current timeline's size and fps, and a video track
     above V1 that is free over [start, start + duration) (the given one, checked)."""

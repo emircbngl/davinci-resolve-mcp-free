@@ -52,6 +52,7 @@ EXPECTED_TOOLS = {
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
     "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
+    "ripple_shift",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
