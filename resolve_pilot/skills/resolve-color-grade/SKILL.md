@@ -35,6 +35,8 @@ Manual: `render_lua_snippet("grade_from_drx", {...})` and relay the code.
 
 ### 3. Style match from a reference image
 
+Two shots of the same place that should look alike: `match_color(path, reference_path, at_seconds=..., reference_at_seconds=...)`. Look at the picture it returns (reference, shot, corrected), then pass its `slope` and `offset` to `grade_clips`, or `make_lut=true` and the `lut_path` to `apply_lut`. For a look from a different subject, go by eye:
+
 1. Get the reference image (path or attachment) and look at it.
 2. Describe it: color cast (warm / cool / teal-orange), contrast (lifted or crushed blacks), saturation, skin tones, grain / halation.
 3. Translate into concrete Resolve adjustments, because the scripting API does not expose the primary wheels:
