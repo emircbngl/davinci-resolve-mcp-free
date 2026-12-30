@@ -4080,7 +4080,13 @@ _register_prompts()
 
 
 def main() -> None:
-    """Entry point for `python -m resolve_pilot.mcp_server` and the console script."""
+    """Entry point for `python -m resolve_pilot.mcp_server` and the console script.
+
+    `resolve-pilot selftest` tries the tools in the real Resolve instead of serving them.
+    """
+    if sys.argv[1:2] == ["selftest"]:
+        from resolve_pilot import selftest
+        sys.exit(selftest.main(sys.argv[2:]))
     mcp.run()
 
 
