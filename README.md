@@ -197,6 +197,12 @@ enabled = true
 
 Restart or reload your client after editing its config file; `resolve-pilot` should appear in the MCP tool list.
 
+### Following a render job
+
+Keep the `job_id` returned by `queue_render`. When `start=true`, `started` reports whether Resolve accepted the request. A refused start returns `ok=false` and the queued ID so you can inspect it without submitting a duplicate.
+
+Use `render_status(job_id=..., wait_seconds=20)` to follow one job. Check `succeeded` for success. Failure and cancellation are terminal too. A missing ID returns `status="missing"`. Without a job ID the tool still lists every job and `done` means the queue is idle, including an empty queue.
+
 ### Tool timeouts
 
 Local Whisper transcription, preview rendering, scene/quality analysis on long recordings, and large timeline or media imports can run for several minutes, whereas many MCP clients default to a **60-second** per-tool timeout:
@@ -275,6 +281,10 @@ Nothing is written if one of the inputs is animated, driven by another tool or n
 
 Use `kind="generator"` for a Fusion generator. Omit `track` for the lowest free enabled, unlocked track and `duration_seconds` for the template's own length. The whole range must fit within the edit. The tool inserts on a temporary timeline, appends its video and decomposes the new nest. Check `native` and the returned track and index, then look at `timeline_frames`. A failed insert is taken back: the edit, its tracks and the media pool are as before. Only if that fails too is `check_before_retry` set; then inspect the destination first, and keep the `scratch_timeline` it names.
 
+### Read one track in pages
+
+Call `get_resolve_state(include_clips=true, track_type="subtitle", track_index=1, limit=50)`. The default is still 200 clips. If `current_timeline.truncated` is true, repeat the call with `offset` set to `next_offset`. Keep the project, timeline and track unchanged while paging. The zero-based clip index stays relative to the complete track. `clip_count` is the total and `returned` is the page size.
+
 ### Inspect a Fusion title or composition
 
 First look up the video clip with `get_resolve_state(include_clips=true)`. Run `inspect_fusion` with the same one-based track and zero-based clip index. For the first clip on V3:
@@ -295,7 +305,11 @@ Groups and macros come first. Pass an exact `fusion_tool` name from the result t
 
 ### Tool schemas and toolsets
 
-Schemas are portable (no `$ref`, `oneOf`, `anyOf`, or `const`), so Claude, Codex, Gemini, Cursor, and other MCP clients can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `RESOLVE_PILOT_TOOLSET=core` lists these 15 tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 65. `run_lua` and `render_lua_snippet` take `args` as a JSON-object string. Set `RESOLVE_PILOT_TOOLSET` in a client's `env` where the client has one; leave it unset for `full`.
+The catalogue shows each tool's lead paragraph. Use `get_workflow_guide(name="queue_render")` for the full tool notes. For a long workflow, use `get_workflow_guide(name="live-control", section="index")` and request one of the headings. For `name="traps"` you can also pass a trap ID as `section`. Omitting `section` still returns the full guide.
+
+For timeline editing and delivery, `RESOLVE_PILOT_TOOLSET=timeline` lists 18 tools. This only filters discovery. Calling a registered tool by name still works.
+
+Schemas are portable (no `$ref`, `oneOf`, `anyOf`, or `const`), so Claude, Codex, Gemini, Cursor, and other MCP clients can call every tool. Optional fields are plain types. `edit_plan` operations are one object with `op` (`keep`, `remove`, `move`, `trim`, `update`, `insert`, `turn`, `set`). `RESOLVE_PILOT_TOOLSET=core` lists these 15 tools: `resolve_pilot_status`, `get_workflow_guide`, `scan_folder`, `transcribe_audio`, `scan_speech`, `grab_frames`, `plan_from_transcript`, `edit_plan`, `render_preview`, `export_fcpxml`, `export_srt`, `import_timeline`, `add_subtitles`, `setup_bridge`, `get_resolve_state`. The default `full` lists all 66. `run_lua` and `render_lua_snippet` take `args` as a JSON-object string. Set `RESOLVE_PILOT_TOOLSET` in a client's `env` where the client has one; leave it unset for `full`.
 
 Designed for agents:
 - **Plans live on the server.** The agent gets a `plan_id` and refines the cut with small operations (`keep`, `trim`, `move`, `insert`, `set`, …) instead of re-sending a whole timeline as JSON.
