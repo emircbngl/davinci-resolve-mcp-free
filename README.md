@@ -2,7 +2,91 @@
 
 <!-- mcp-name: io.github.emircbngl/davinci-resolve-mcp-free -->
 
-**AI-agent video editing over MCP that runs in [DaVinci Resolve Free](https://www.blackmagicdesign.com/products/davinciresolve) — the no-cost edition that Blackmagic ships at $0.** Works with Claude, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, Grok CLI, and any stdio MCP client — no Studio license required, no API key required.
+[![PyPI](https://img.shields.io/pypi/v/davinci-resolve-mcp-free)](https://pypi.org/project/davinci-resolve-mcp-free/)
+[![CI](https://github.com/emircbngl/davinci-resolve-mcp-free/actions/workflows/ci.yml/badge.svg)](https://github.com/emircbngl/davinci-resolve-mcp-free/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/LICENSE)
+
+![Illustration: a request to an AI agent becomes a timeline with clips, titles and sound](https://raw.githubusercontent.com/emircbngl/davinci-resolve-mcp-free/main/docs/images/hero.png)
+
+**An MCP server that lets your AI agent edit video in [DaVinci Resolve](https://www.blackmagicdesign.com/products/davinciresolve), including the free edition.** Ask for a cut in plain words. The agent watches and transcribes the footage, plans the edit, builds the timeline and checks what landed. It works with Claude, Codex, Gemini CLI, Antigravity, Cursor, VS Code, Windsurf, Grok CLI and any other stdio MCP client. You need no Studio license and no extra API key; transcription and media analysis run on your machine.
+
+[Quick start](#quick-start) · [What you can ask](#what-you-can-ask) · [Which Resolve works](#which-resolve-works) · [Tools](#tools) · [Verified in real Resolve](#status)
+
+## Quick start
+
+**1. Install** [uv](https://docs.astral.sh/uv/getting-started/installation/) and ffmpeg, then the server. uv gets the Python it needs by itself.
+
+```bash
+# macOS, Apple Silicon
+brew install uv ffmpeg
+uv tool install -p 3.12 "davinci-resolve-mcp-free[ui,transcribe]"
+```
+
+```bash
+# macOS, Intel
+brew install uv ffmpeg
+uv tool install -p 3.12 "davinci-resolve-mcp-free[ui,transcribe-cpu]"
+```
+
+```powershell
+# Windows (open a new terminal after the first two lines)
+winget install astral-sh.uv
+winget install ffmpeg
+uv tool install -p 3.12 "davinci-resolve-mcp-free[transcribe-cpu]"
+```
+
+On Linux, install uv and ffmpeg your usual way, then run the last Windows line.
+
+**2. Connect your agent.** One line for the command-line clients:
+
+```bash
+claude mcp add resolve-pilot -s user -- ~/.local/bin/resolve-pilot   # Claude Code
+codex mcp add resolve-pilot -- ~/.local/bin/resolve-pilot            # Codex CLI
+```
+
+In Windows PowerShell, write `$HOME\.local\bin\resolve-pilot.exe` for the path.
+
+Cursor and VS Code have a button. It needs only uv and ffmpeg, and the first start downloads the server, so give it a minute:
+
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_server-000000)](https://cursor.com/en/install-mcp?name=resolve-pilot&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyItcCIsIjMuMTIiLCItLWZyb20iLCJkYXZpbmNpLXJlc29sdmUtbWNwLWZyZWVbdWksdHJhbnNjcmliZS1jcHVdIiwicmVzb2x2ZS1waWxvdCJdfQ%3D%3D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_server-0098FF)](https://insiders.vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522resolve-pilot%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522-p%2522%252C%25223.12%2522%252C%2522--from%2522%252C%2522davinci-resolve-mcp-free%255Bui%252Ctranscribe-cpu%255D%2522%252C%2522resolve-pilot%2522%255D%257D)
+
+Claude Desktop, Gemini CLI and the others: [copy a config](#connecting-your-agent).
+
+**3. Open Resolve and ask:** *"Check the resolve-pilot status and help me connect to Resolve."* The agent tells you the one thing left to do on your version.
+
+## What you can ask
+
+- *"Probe this video and tell me its codec, fps, and how many scene cuts it has."*
+- *"Transcribe `~/Footage/interview.mp4` and give me a 4-minute cut of her best answers — put it straight into Resolve."*
+- *"Add Turkish subtitles to this talk."*
+- *"Cut these clips to the beat of `song.mp3`, with the song underneath, and drop a marker on every beat."*
+- *"Color-code V2 orange and apply `Kodak2383.cube` to V1."*
+- *"What's on my current timeline? Give every source file its own clip color."*
+- *"Make five Shorts out of this one-hour podcast, vertical, with captions."*
+- *"Where in this folder of interviews does anyone talk about the price?"*
+- *"Give this video English subtitles, and tell me where B-roll would help."*
+- *"Make a vertical 9:16 rough cut from this 30-min talk."*
+- *"Show me what's in this B-roll folder before we pick shots."* (the agent looks at a frame per scene)
+- *"I recorded the sound on my phone. Put it on the camera video and take the fan noise out."*
+- *"Make a vertical version of 2:10 to 2:50 for Shorts and check that it is ready to upload."*
+- *"Find the dead air and black frames in this recording and mark them on the timeline."*
+- *"Sort the media pool by day and camera, and put what no timeline uses into its own bin."*
+- *"Drop the drone shot from 0:12 to 0:17 on V2 at the 30-second mark."* (straight into the open timeline)
+
+It can also draw animated graphics and lay them over the edit. These four came out of `make_overlay`; the landscapes behind them are drawings:
+
+![Four animated overlays: a lower third with a name, a counter, a title popping in and a progress bar](https://raw.githubusercontent.com/emircbngl/davinci-resolve-mcp-free/main/docs/images/overlays.gif)
+
+## Which Resolve works
+
+| Your Resolve | macOS | Windows / Linux |
+|---|---|---|
+| **Free, up to 21.1.1** | Live control through the Lua bridge | Live control through the Lua bridge |
+| **Free, 21.1.2 and later** | Live control through Resolve's Console window | No live control: import the FCPXML the agent writes, or paste its Lua |
+| **Studio** | Live control through the Python API or the bridge | Live control through the Python API or the bridge |
+
+The maintainers ran it on Resolve Free on macOS (20.3, 21.2.0 and 21.2.2). Windows, Linux and Studio have not been run by us in a real Resolve yet, so [a report](https://github.com/emircbngl/davinci-resolve-mcp-free/issues) from one of them helps a lot. [Status](#status) lists every tool and what was tried.
 
 > ℹ️ **What "free" means here:** DaVinci Resolve ships in two editions — **Free** (no cost) and **Studio** (~$295 one-time license). Studio exposes a Python scripting API for automation; Free does not — and since **Resolve 21.1, Python scripting (and Resolve's own MCP server) are Studio-only**, so MCP servers that drive Free through Python stop working there. This project gets agent-driven editing working in **Resolve Free too**, through a Lua bridge that runs inside Resolve (verified on 20.3 Free; reported working from the Console on 21.1.1 Free). **On 21.1.2+ Free the bridge cannot start**: its Console Lua has no file access any more (measured on 21.2.0 Free). There, on macOS, the server uses Resolve's own Console window instead: it types each tool's Lua at the prompt and reads the printed answer (the `console` channel, measured on 21.2.0 Free; needs Accessibility permission; Resolve stays in the background while tools run, and comes to the front only when its Console cannot be reached otherwise). Plus FCPXML and UI automation:
 
@@ -16,11 +100,9 @@
 
 Every Resolve action picks the best channel by itself — Studio API, then the live bridge, then paste-able Lua — and tells the agent which one it used.
 
-If you only have the free Blackmagic download — this is for you.
+## Other ways to install
 
-## Installation
-
-From PyPI, into a virtual environment of its own:
+With pip, into a virtual environment of its own:
 
 ```bash
 python3 -m venv ~/resolve-pilot     # Windows: py -m venv %USERPROFILE%\resolve-pilot, then its Scripts\pip
@@ -39,23 +121,36 @@ pip install -e ".[transcribe,ui]"  # Apple Silicon
 # pip install -e ".[transcribe-cpu]"   # Windows / Linux / Intel Mac (faster-whisper)
 ```
 
-Requirements that should already be on the machine:
-- Python 3.11+
-- `ffmpeg` + `ffprobe` (`brew install ffmpeg` · `winget install ffmpeg` · `apt install ffmpeg`)
+To update an install made with uv: `uv tool upgrade davinci-resolve-mcp-free`.
+
+What the machine needs:
+- Python 3.11 to 3.13 (uv gets its own). On 3.14 the install stops: a dependency, opentimelineio, has no ready-made build for it.
+- `ffmpeg` + `ffprobe`, on the PATH your MCP client sees (`brew install ffmpeg` · `winget install ffmpeg` · `apt install ffmpeg`)
 - DaVinci Resolve (Free or Studio). The download from blackmagicdesign.com is what most of this was measured on. The Mac App Store build (20.3.2 Free measured) runs the bridge too, but sandboxed: its Workspace > Scripts lists only scripts inside its own container, so start the bridge from Workspace > Console with the `dofile(...)` line `setup_bridge` gives (`console_command`).
 - macOS 12+ for the UI-automation tools; everything else also runs on Windows and Linux.
 
 ## Connecting your agent
 
-Point your MCP client at the absolute path to `resolve-pilot` in that environment: `~/resolve-pilot/bin/resolve-pilot` with your home folder written out instead of `~` (clients do not expand it), or `.venv/bin/resolve-pilot` inside your checkout. On Windows it is `Scripts\resolve-pilot.exe` inside the environment. The templates below use the checkout path; swap in yours. Ready-to-copy templates for every client live in [`examples/`](examples/).
+Point your MCP client at the absolute path of `resolve-pilot`. Config files do not expand `~`, so write your home folder out.
 
-**Claude Desktop** — merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`; see [`examples/claude_desktop_config.json`](examples/claude_desktop_config.json)):
+| Installed with | Path |
+|---|---|
+| uv | `/Users/you/.local/bin/resolve-pilot` (Linux: `/home/you/.local/bin/resolve-pilot`, Windows: `C:\Users\you\.local\bin\resolve-pilot.exe`) |
+| pip | `resolve-pilot/bin/resolve-pilot` in your home folder (Windows: `resolve-pilot\Scripts\resolve-pilot.exe`) |
+| a checkout | `.venv/bin/resolve-pilot` inside it (Windows: `.venv\Scripts\resolve-pilot.exe`) |
+
+`uv tool dir --bin` prints uv's folder if yours is elsewhere. The same configs are files in [`examples/`](https://github.com/emircbngl/davinci-resolve-mcp-free/tree/main/examples).
+
+<details>
+<summary><b>Claude Desktop</b></summary>
+
+Merge into `~/Library/Application Support/Claude/claude_desktop_config.json` (Windows: `%APPDATA%\Claude\claude_desktop_config.json`, Linux: `~/.config/Claude/claude_desktop_config.json`; see [`examples/claude_desktop_config.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/claude_desktop_config.json)):
 
 ```json
 {
   "mcpServers": {
     "resolve-pilot": {
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "env": {}
     }
   }
@@ -64,25 +159,35 @@ Point your MCP client at the absolute path to `resolve-pilot` in that environmen
 
 `env` is optional. To list 15 tools instead of all of them, set `RESOLVE_PILOT_TOOLSET` to `core` (omit it, or set `full`, for every tool). Claude Desktop's JSON has no comments, so add the key only if you want it.
 
-**Claude Code** — register via the CLI (or put [`examples/claude_code_mcp.json`](examples/claude_code_mcp.json) at `.mcp.json` in a project):
+</details>
+
+<details>
+<summary><b>Claude Code</b></summary>
+
+Register via the CLI (or put [`examples/claude_code_mcp.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/claude_code_mcp.json) at `.mcp.json` in a project):
 
 ```bash
-claude mcp add resolve-pilot -s user -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+claude mcp add resolve-pilot -s user -- ~/.local/bin/resolve-pilot
 ```
 
 `.mcp.json` accepts `env`. Optional: `"RESOLVE_PILOT_TOOLSET": "core"` (15 tools). Omit it for `full` (every tool). The JSON file has no comments, so add the key only if you want it.
 
-**Codex CLI** — register via `codex mcp add`:
+</details>
+
+<details>
+<summary><b>Codex CLI</b></summary>
+
+Register via `codex mcp add`:
 
 ```bash
-codex mcp add resolve-pilot -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+codex mcp add resolve-pilot -- ~/.local/bin/resolve-pilot
 ```
 
-or add to `~/.codex/config.toml` (or project `.codex/config.toml`; see [`examples/codex_config.toml`](examples/codex_config.toml)):
+or add to `~/.codex/config.toml` (or project `.codex/config.toml`; see [`examples/codex_config.toml`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/codex_config.toml)):
 
 ```toml
 [mcp_servers.resolve-pilot]
-command = "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+command = "/Users/you/.local/bin/resolve-pilot"
 startup_timeout_sec = 30
 tool_timeout_sec = 300
 
@@ -91,13 +196,18 @@ tool_timeout_sec = 300
 # RESOLVE_PILOT_TOOLSET = "core"
 ```
 
-**Gemini CLI** — merge into `~/.gemini/settings.json` (or project `.gemini/settings.json`; see [`examples/gemini_settings.json`](examples/gemini_settings.json)):
+</details>
+
+<details>
+<summary><b>Gemini CLI</b></summary>
+
+Merge into `~/.gemini/settings.json` (or project `.gemini/settings.json`; see [`examples/gemini_settings.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/gemini_settings.json)):
 
 ```json
 {
   "mcpServers": {
     "resolve-pilot": {
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "timeout": 300000,
       "env": {}
     }
@@ -107,19 +217,24 @@ tool_timeout_sec = 300
 
 `env` is optional. Gemini's settings file is strict JSON: add `"RESOLVE_PILOT_TOOLSET": "core"` only if you want the 15-tool list. Omit it for `full` (every tool).
 
-**Antigravity** — register via `agy mcp add`:
+</details>
+
+<details>
+<summary><b>Antigravity</b></summary>
+
+Register via `agy mcp add`:
 
 ```bash
-agy mcp add resolve-pilot /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+agy mcp add resolve-pilot ~/.local/bin/resolve-pilot
 ```
 
-or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agents/mcp_config.json` (workspace; see [`examples/antigravity_mcp_config.json`](examples/antigravity_mcp_config.json)):
+or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agents/mcp_config.json` (workspace; see [`examples/antigravity_mcp_config.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/antigravity_mcp_config.json)):
 
 ```json
 {
   "mcpServers": {
     "resolve-pilot": {
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "timeoutSeconds": 300,
       "env": {}
     }
@@ -129,13 +244,18 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 
 `env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (every tool). The config is strict JSON, so there is no comment to uncomment.
 
-**Cursor** — merge into `~/.cursor/mcp.json` (global) or `<workspace>/.cursor/mcp.json` (project; see [`examples/cursor_mcp.json`](examples/cursor_mcp.json)):
+</details>
+
+<details>
+<summary><b>Cursor</b></summary>
+
+Merge into `~/.cursor/mcp.json` (global) or `<workspace>/.cursor/mcp.json` (project; see [`examples/cursor_mcp.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/cursor_mcp.json)):
 
 ```json
 {
   "mcpServers": {
     "resolve-pilot": {
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "env": {}
     }
   }
@@ -144,14 +264,19 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 
 `env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (every tool).
 
-**VS Code (GitHub Copilot agent mode)** — add `.vscode/mcp.json` to your workspace (see [`examples/vscode_mcp.json`](examples/vscode_mcp.json), or register globally with `code --add-mcp`):
+</details>
+
+<details>
+<summary><b>VS Code (GitHub Copilot agent mode)</b></summary>
+
+Add `.vscode/mcp.json` to your workspace (see [`examples/vscode_mcp.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/vscode_mcp.json), or register globally with `code --add-mcp`):
 
 ```jsonc
 {
   "servers": {
     "resolve-pilot": {
       "type": "stdio",
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "env": {
         // Optional. Uncomment for the 15-tool talking-footage list; omit for full (every tool).
         // "RESOLVE_PILOT_TOOLSET": "core"
@@ -161,13 +286,18 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 }
 ```
 
-**Windsurf** — merge into `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`; see [`examples/windsurf_mcp_config.json`](examples/windsurf_mcp_config.json)):
+</details>
+
+<details>
+<summary><b>Windsurf</b></summary>
+
+Merge into `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`; see [`examples/windsurf_mcp_config.json`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/windsurf_mcp_config.json)):
 
 ```json
 {
   "mcpServers": {
     "resolve-pilot": {
-      "command": "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot",
+      "command": "/Users/you/.local/bin/resolve-pilot",
       "env": {}
     }
   }
@@ -176,17 +306,22 @@ or merge into `~/.gemini/config/mcp_config.json` (global) or `<workspace>/.agent
 
 `env` is optional. Add `"RESOLVE_PILOT_TOOLSET": "core"` for the 15-tool list; omit it for `full` (every tool).
 
-**Grok CLI** — register via `grok mcp add` (check connectivity with `grok mcp doctor resolve-pilot`):
+</details>
+
+<details>
+<summary><b>Grok CLI</b></summary>
+
+Register via `grok mcp add` (check connectivity with `grok mcp doctor resolve-pilot`):
 
 ```bash
-grok mcp add resolve-pilot -- /path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot
+grok mcp add resolve-pilot -- ~/.local/bin/resolve-pilot
 ```
 
-or add to `~/.grok/config.toml` (global) or `./.grok/config.toml` (project; see [`examples/grok_config.toml`](examples/grok_config.toml)):
+or add to `~/.grok/config.toml` (global) or `./.grok/config.toml` (project; see [`examples/grok_config.toml`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/examples/grok_config.toml)):
 
 ```toml
 [mcp_servers.resolve-pilot]
-command = "/path/to/davinci-resolve-mcp-free/.venv/bin/resolve-pilot"
+command = "/Users/you/.local/bin/resolve-pilot"
 args = []
 enabled = true
 
@@ -194,6 +329,8 @@ enabled = true
 # Optional. Uncomment for the 15-tool talking-footage list; omit for full (every tool).
 # RESOLVE_PILOT_TOOLSET = "core"
 ```
+
+</details>
 
 Restart or reload your client after editing its config file; `resolve-pilot` should appear in the MCP tool list.
 
@@ -242,27 +379,6 @@ What to expect (measured on Resolve 21.2.0 Free, macOS):
 - **One brief flash when opening a closed Console:** if `Workspace › Console` is closed when the first request arrives, clicking that menu item makes Resolve itself come to the front for ~0.2–0.3 s before focus is immediately returned to your previous app (Resolve also comes forward if a modal dialog or the Project Manager blocks the Console, or if macOS drops background Return key events). The panel is kept open across later requests so Resolve does not flash forward again on subsequent turns.
 - **Console window kept out of your way:** when the server opens `Workspace › Console` itself, it immediately shrinks the floating panel to its minimum size (`66×25` px) and parks it at the bottom-right display corner (macOS clamps off-screen positions to a ~`40×24` px corner sliver when you switch into Resolve, because a layer-3 floating panel cannot be ordered behind Resolve's layer-0 main window and a minimized panel refuses input focus), then restores its normal size and closes it when the server exits. If you already had `Workspace › Console` open yourself, it is left open where you placed it and restored if a request changed its position, size, or minimized state.
 - **Configuration:** `RESOLVE_PILOT_CONSOLE_WINDOW=keep` (default) leaves a server-opened Console at full size where Resolve opened it; `RESOLVE_PILOT_CONSOLE_WINDOW=hide` shrinks and parks it out of sight (a server killed meanwhile leaves it tiny at the screen's edge: reopen Workspace › Console and resize it).
-
-## What your agent can do
-
-After connecting, ask your agent things like:
-
-- *"Probe this video and tell me its codec, fps, and how many scene cuts it has."*
-- *"Transcribe `~/Footage/interview.mp4` and give me a 4-minute cut of her best answers — put it straight into Resolve."*
-- *"Add Turkish subtitles to this talk."*
-- *"Cut these clips to the beat of `song.mp3`, with the song underneath, and drop a marker on every beat."*
-- *"Color-code V2 orange and apply `Kodak2383.cube` to V1."*
-- *"What's on my current timeline? Give every source file its own clip color."*
-- *"Make five Shorts out of this one-hour podcast, vertical, with captions."*
-- *"Where in this folder of interviews does anyone talk about the price?"*
-- *"Give this video English subtitles, and tell me where B-roll would help."*
-- *"Make a vertical 9:16 rough cut from this 30-min talk."*
-- *"Show me what's in this B-roll folder before we pick shots."* (the agent looks at a frame per scene)
-- *"I recorded the sound on my phone. Put it on the camera video and take the fan noise out."*
-- *"Make a vertical version of 2:10 to 2:50 for Shorts and check that it is ready to upload."*
-- *"Find the dead air and black frames in this recording and mark them on the timeline."*
-- *"Sort the media pool by day and camera, and put what no timeline uses into its own bin."*
-- *"Drop the drone shot from 0:12 to 0:17 on V2 at the 30-second mark."* (straight into the open timeline)
 
 ## Tools
 
@@ -388,7 +504,7 @@ pip install -e ".[dev]"
 ruff check . && RESOLVE_PILOT_CONSOLE=off pytest
 ```
 
-See [`AGENTS.md`](AGENTS.md) for contributor guidelines. The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI runs on Linux (mcp SDK 1.x and 2.x), macOS and Windows (without `luajit`, so the bridge tests are skipped there).
+See [`AGENTS.md`](https://github.com/emircbngl/davinci-resolve-mcp-free/blob/main/AGENTS.md) for contributor guidelines. The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI runs on Linux (mcp SDK 1.x and 2.x), macOS and Windows (without `luajit`, so the bridge tests are skipped there).
 
 ## Status
 

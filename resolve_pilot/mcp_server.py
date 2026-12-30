@@ -71,7 +71,7 @@ from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
 from resolve_pilot.analyzers import sync as sound_sync
 from resolve_pilot.analyzers import thumbnails as thumbs
-from resolve_pilot._paths import state_dir
+from resolve_pilot._paths import find_mac_tools, state_dir
 from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import broll, captions, review, shorts, transcript_search, translation, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
@@ -581,9 +581,11 @@ def resolve_pilot_status() -> dict[str, Any]:
                 "into it.")
         next_steps.append("Call get_resolve_state to see the open project and timeline.")
     if not engines:
-        next_steps.append("Transcription is not installed. In the resolve-pilot checkout run "
-                          "pip install -e '.[transcribe]' on Apple Silicon, otherwise "
-                          "pip install -e '.[transcribe-cpu]'.")
+        next_steps.append("Transcription is not installed. Installed with uv: uv tool install --force -p 3.12 "
+                          "'davinci-resolve-mcp-free[ui,transcribe]' on Apple Silicon, "
+                          "[ui,transcribe-cpu] elsewhere. With pip, install the same extras into "
+                          "this environment (in a checkout: pip install -e '.[transcribe]'). "
+                          "Then restart the MCP client.")
 
     running = _resolve_running()
     running_err = _last_running_error if running is None else None
@@ -5547,6 +5549,7 @@ def main() -> None:
 
     `resolve-pilot selftest` tries the tools in the real Resolve instead of serving them.
     """
+    find_mac_tools()
     if sys.argv[1:2] == ["selftest"]:
         from resolve_pilot import selftest
         sys.exit(selftest.main(sys.argv[2:]))
