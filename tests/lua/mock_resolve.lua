@@ -432,6 +432,7 @@ function MediaPool:AppendToTimeline(infos)
     if info.mediaType ~= 2 and mpi.video then kinds[#kinds + 1] = "video" end
     if info.mediaType ~= 1 and mpi.audio then kinds[#kinds + 1] = "audio" end
     local index = info.trackIndex or 1
+    local pair = {}
     for _, kind in ipairs(kinds) do
       local track = tl.tracks[kind][index]
       if not track then return out end
@@ -442,10 +443,13 @@ function MediaPool:AppendToTimeline(infos)
       end
       local it = Item.new(mpi.name, rec, dur, mpi.path, mpi)
       it.left, it.track_type, it.track_index = s, kind, index
+      it.right = math.floor((mpi.frames - e) / mpi.fps * fps + 0.5)
+      pair[#pair + 1] = it
       table.insert(track, it)
       table.sort(track, function(a, b) return a.start < b.start end)
       out[#out + 1] = it
     end
+    if pair[2] then pair[1].links, pair[2].links = { pair[2] }, { pair[1] } end
     ::continue::
   end
   return out
@@ -841,6 +845,13 @@ pm.CreateProject = function(_, name)
   p.timelines, p.current = {}, nil
   table.insert(projects, p)
   return switch(p)
+end
+-- Resolve's scripting README: not while the project is loaded.
+pm.DeleteProject = function(_, name)
+  for i, p in ipairs(projects) do
+    if p.name == name and p ~= project then table.remove(projects, i); return true end
+  end
+  return false
 end
 pm.ExportProject = function(_, name, path, with_stills)
   local f = io.open(path, "wb")

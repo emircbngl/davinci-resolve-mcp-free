@@ -27,6 +27,17 @@ RESOLVE_PILOT_CONSOLE=off .venv/bin/pytest -q
 - Tests isolate state via `RESOLVE_PILOT_HOME`, `RESOLVE_PILOT_BRIDGE_DIR`, and `RESOLVE_PILOT_SCRIPTS_DIR` fixtures (`tests/conftest.py`).
 - CI (`.github/workflows/ci.yml`) runs on Linux (Python 3.11 and 3.13, each with both `mcp` SDK majors: `mcp>=1.27,<2` and `mcp>=2,<3`), macOS and Windows, with no live DaVinci Resolve installed. Windows has no `luajit` there, so the bridge tests are skipped on it; transcription tests run against a mock engine.
 
+## Trying Tools in a Real Resolve
+
+`.venv/bin/resolve-pilot selftest` runs the tools in the DaVinci Resolve on this machine, in a scratch project. It is for a person to start, never for automated tests or CI. To try a pull request before merging it (19 stands for its number):
+
+```bash
+git fetch origin refs/pull/19/merge && git checkout FETCH_HEAD
+.venv/bin/resolve-pilot selftest --only ripple_shift
+```
+
+A new tool that changes the timeline gets a step in `resolve_pilot/selftest.py`. A step for a tool or parameter this version lacks is skipped, so it can be merged before the tool. `tests/test_selftest.py` runs all steps against the mock, which draws its timelines with `tests/lua/mock_picture.lua`; a pass there is not a live check.
+
 ## Linting and Packaging Checks
 
 Run Ruff before committing (configured in `pyproject.toml`: `target-version = "py311"`, `line-length = 100`, correctness rules `E4`, `E7`, `E9`, `F`):
