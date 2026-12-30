@@ -5,6 +5,12 @@
 ### Fixed
 - `mix_audio` with ffmpeg 6: the music fell silent for seconds at a time when ducking was on. CI now also runs the tests with ffmpeg 6.
 
+## Unreleased
+
+### Fixed
+- Windows: `resolve_pilot_status` and `setup_bridge` read the installed Resolve's version from `Resolve.exe` (or Windows' list of installed programs). On 21.1.2 and later they no longer send Free users to a bridge that cannot start there; they say what works instead. Free and Studio cannot be told apart from outside there, so the answer covers both. On Linux the version is not read, and the agent is told to ask for it first.
+- `setup_bridge(action="install")` no longer says to start the bridge from the menu where it cannot start, and tool results no longer offer it there (any OS).
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import plistlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -54,8 +55,8 @@ def test_with_both_installed_blackmagics_download_is_reported(a_mac):
 def test_nothing_installed_or_another_os(a_mac, monkeypatch):
     assert resolve_app.installed() == (None, False, False)
     _bundle(a_mac, "DaVinci Resolve.app", "20.3.2", app_store=True)
-    monkeypatch.setattr(resolve_app.platform, "system", lambda: "Windows")
-    assert resolve_app.installed() == (None, False, False)
+    monkeypatch.setattr(resolve_app.platform, "system", lambda: "Linux")
+    assert resolve_app.installed() == (None, None, False)      # the edition is not known there
 
 
 def test_the_bridge_rule_reads_version_and_studio_only():
@@ -170,3 +171,56 @@ def test_status_and_setup_bridge_do_not_call_studio_21_2_free(monkeypatch, tmp_p
     assert not any("the bridge cannot start" in s for s in st["next_steps"])
     setup = mcp_server.setup_bridge("install")
     assert "bridge_can_start" not in setup and "resolve_note" not in setup
+
+
+# ── Windows: the version from Resolve.exe, else from the list of installed programs ──
+
+
+@pytest.fixture
+def a_pc(monkeypatch, tmp_path):
+    monkeypatch.setattr(resolve_app.platform, "system", lambda: "Windows")
+    monkeypatch.setenv("ProgramW6432", str(tmp_path))
+    monkeypatch.setattr(resolve_app, "_uninstall_entry", lambda: (None, ""))
+    exe = resolve_app.windows_resolve_exe()
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    return monkeypatch
+
+
+def test_windows_reads_the_version_and_leaves_the_edition_open(a_pc):
+    a_pc.setattr(resolve_app, "_exe_details", lambda path: ("21.2.0.6", "DaVinci Resolve"))
+    assert resolve_app.installed() == ("21.2.0", None, False)
+    assert resolve_app.file_bridge_possible("21.2.0", None) is None
+    assert resolve_app.file_bridge_possible("20.3.2", None) is True
+    a_pc.setattr(resolve_app, "_exe_details", lambda path: ("21.2.0.6", "DaVinci Resolve Studio"))
+    assert resolve_app.installed() == ("21.2.0", True, False)
+
+
+def test_windows_falls_back_to_the_list_of_installed_programs(a_pc):
+    a_pc.setattr(resolve_app, "_uninstall_entry", lambda: ("21.1.20007", "DaVinci Resolve"))
+    for useless in ((None, ""), ("1.0.0.0", "")):
+        a_pc.setattr(resolve_app, "_exe_details", lambda path, found=useless: found)
+        assert resolve_app.installed() == ("21.1.2", None, False)
+
+    def unreadable(path):
+        raise OSError("access denied")
+    a_pc.setattr(resolve_app, "_exe_details", unreadable)
+    assert resolve_app.installed().version == "21.1.2"
+    resolve_app.windows_resolve_exe().unlink()
+    a_pc.setattr(resolve_app, "_uninstall_entry", lambda: (None, ""))
+    assert resolve_app.installed() == (None, None, False)
+
+
+@pytest.mark.parametrize("raw, version", [
+    ("21.1.2.7", "21.1.2"), ("21.1.20007", "21.1.2"), ("21.1.00014", "21.1.0"),
+    ("21.2", "21.2.0"), ("1.0.0.0", None), ("", None), (None, None)])
+def test_windows_version_numbers(raw, version):
+    assert resolve_app._windows_version(raw) == version
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="reads a real program's version resource")
+def test_a_real_programs_version_resource_is_read():
+    version, name = resolve_app._exe_details(Path(sys.base_prefix) / "python.exe")
+    assert version.startswith(f"{sys.version_info.major}.{sys.version_info.minor}.")
+    assert "Python" in name
+    resolve_app._uninstall_entry()      # the real registry, with no Resolve in it, does not raise

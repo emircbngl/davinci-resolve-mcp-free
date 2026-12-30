@@ -179,6 +179,39 @@ def test_the_bridge_note_follows_the_reported_21_1_patch_releases(monkeypatch):
         assert "resolve_note" not in setup and "bridge_can_start" not in setup
 
 
+def test_where_the_edition_is_unknown_the_bridge_is_not_pushed(monkeypatch):
+    # Windows and Linux: 21.2.0 used to be told to install a bridge that starts nothing.
+    from resolve_pilot import bridge, control, mcp_server, resolve_app
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "not reachable"))
+
+    def answers(version):
+        found = resolve_app.Installed(version, None)
+        monkeypatch.setattr(mcp_server, "_resolve_app", lambda: found)
+        monkeypatch.setattr(resolve_app, "installed", lambda: found)
+        return (mcp_server.resolve_pilot_status(), mcp_server.setup_bridge("install"),
+                mcp_server.setup_bridge("status"), control.perform("return 1", None))
+
+    status, install, bridge_status, action = answers("21.2.0")
+    assert not any("For hands-free control" in s for s in status["next_steps"])
+    assert any("If it is Free, the bridge cannot start" in s and "If it is Studio" in s
+               for s in status["next_steps"])
+    assert bridge.START_HINT not in status["bridge"]["detail"] + bridge_status["detail"]
+    assert install["bridge_can_start"] is None
+    assert install["instructions"].startswith("First ask the user whether this is Free or Studio")
+    assert "offer setup_bridge" not in action["note"]
+
+    status, install, bridge_status, action = answers("21.1.1")
+    assert install["bridge_can_start"] is True and "console_command" in install["resolve_note"]
+
+    status, install, bridge_status, action = answers("20.3.2")
+    assert any("For hands-free control" in s for s in status["next_steps"])
+    assert "resolve_note" not in install and bridge.START_HINT in bridge_status["detail"]
+    assert "offer setup_bridge" in action["note"]
+
+    status, install, bridge_status, action = answers(None)     # no version: ask for it first
+    assert any("version could not be read" in s for s in status["next_steps"])
+
+
 def test_resolve_from_the_app_store_starts_the_bridge_from_its_console(monkeypatch):
     # Measured on 20.3.2 Free from the Mac App Store: its Workspace > Scripts lists only
     # scripts inside its container, and dofile(...) in its Console starts the bridge.

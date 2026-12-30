@@ -223,6 +223,16 @@ Ask your agent to *"set up the Resolve bridge"*. It installs a small Lua script 
 
 > 🔒 While the bridge runs, anything that can write to `~/.resolve-pilot/bridge` can run Lua inside Resolve — the same trust level as your user account. `run_lua` is marked destructive, so clients ask before using it; save your project before letting an agent make large changes.
 
+### Which Resolve runs live control
+
+| | macOS | Windows and Linux |
+|---|---|---|
+| Studio | Python API, or the bridge | Python API, or the bridge |
+| Free up to 21.1.1 | bridge (on 21.1.x, started by pasting one line into the Console) | bridge (same) |
+| Free 21.1.2 and later | Console channel (below) | no live control: paste the Lua a tool returns into **Workspace › Console**, or import the timeline from `export_fcpxml` |
+
+To keep hands-free control in Free on Windows or Linux, stay on Resolve 20.3.x. `resolve_pilot_status` reads the installed version on Windows and says which row applies. The limits of 21.1 and later were measured or reported on macOS; reports from Windows and Linux are welcome.
+
 ### Resolve Free 21.1.2+ on macOS (Console channel)
 
 On Resolve 21.1.2+ Free, `Workspace › Scripts` does not start scripts and Console Lua cannot read or write files, so the file bridge cannot run. Instead, `resolve-pilot` uses Resolve's own `Workspace › Console` window automatically via macOS Accessibility (grant Accessibility permission to the app `resolve_pilot_status` names).
@@ -429,7 +439,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 No tool has been run by the maintainers through Resolve Studio's Python API (the studio channel) or on Windows or Linux (some API behaviour in resolve://traps was measured with Python on 21.0.4). On Resolve 21.2.0 Free (macOS) the maintainers measured that the bridge cannot start (the Scripts menu starts nothing; the Console's Lua has no file access); the tools marked "Console window" were run there or on 21.2.2 Free through the console channel, the others not yet. Users report the bridge starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand. A Console probe on 21.2.0 Free printed, tab-separated, `nil	nil	table	nil	nil	userdata	nil	function	function	table	function	function` for type(io), type(ffi), type(bmd), type(bmd.readfile), type(bmd.writefile), type(fusion), type(require), type(load), type(loadstring), type(os), type(os.getenv) and type(bmd.getusing). fusion:LoadComp can read a .comp and nothing there can write a file, so the bridge still has no file transport on 21.1.2+ Free.
 <!-- verified-matrix:end -->
 
-Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux, macOS and Windows; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome. Linux/Windows UI automation is not planned — the live bridge covers those platforms.
+Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux, macOS and Windows; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome. There is no UI automation on Windows or Linux: the live bridge covers them, except on Resolve Free 21.1.2+.
 
 ## License
 
