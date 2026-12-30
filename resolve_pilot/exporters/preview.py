@@ -32,6 +32,11 @@ RENDER_VERSION = 2  # part of the preview cache key: raise it when the picture c
 SAMPLE_RATE = 48000
 _REC709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 _AUDIO = f"aresample={SAMPLE_RATE},aformat=sample_fmts=s16:channel_layouts=stereo"
+# (pieces, joined file, sound): a preview is watched once, a master is encoded again.
+_QUALITY = {
+    "preview": (("-preset", "ultrafast", "-crf", "18"), ("-preset", "veryfast", "-crf", "23"), "128k"),
+    "master": (("-preset", "ultrafast", "-crf", "8"), ("-preset", "veryfast", "-crf", "12"), "320k"),
+}
 _WORKERS = 3  # pieces encoded at once; each ffmpeg is itself multi-threaded
 
 
@@ -69,7 +74,8 @@ def converts_hlg(ffmpeg: str) -> bool:
 
 
 def _piece(ffmpeg: str, clip: RoughCutClip | None, frames: int, samples: int,
-           size: tuple[int, int], rate: str, out: Path, turn: int = 0) -> list[str]:
+           size: tuple[int, int], rate: str, out: Path, turn: int = 0,
+           quality: str = "preview") -> list[str]:
     """Command for one clip (or, with clip=None, a black and silent gap) of exactly
     `frames` frames and `samples` audio samples."""
     w, h = size
@@ -97,7 +103,7 @@ def _piece(ffmpeg: str, clip: RoughCutClip | None, frames: int, samples: int,
     graph = (f"{video},trim=end_frame={frames},setpts=PTS-STARTPTS[v];"
              f"{audio},atrim=end_sample={samples},asetpts=PTS-STARTPTS[a]")
     return args + ["-filter_complex", graph, "-map", "[v]", "-map", "[a]",
-                   "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-bf", "0",
+                   "-c:v", "libx264", *_QUALITY[quality][0], "-bf", "0",
                    "-c:a", "pcm_s16le", str(out)]
 
 
@@ -113,10 +119,11 @@ def _count_frames(path: Path) -> int:
 
 def render(plan: RoughCutPlan, out_path: str | Path, height: int = 540,
            cues: list[SrtCue] | None = None,
-           on_progress: Callable[[int, int], None] | None = None) -> dict:
+           on_progress: Callable[[int, int], None] | None = None, quality: str = "preview") -> dict:
     """Write the plan's preview to `out_path` (.mp4) and return what was written.
 
     `cues` (timeline times, e.g. from captions.plan_captions) become a subtitle track.
+    quality="master" loses next to nothing, for a file that is worked on further.
     Raises when the result does not have exactly the plan's frames.
     """
     ffmpeg = shutil.which("ffmpeg")
@@ -157,7 +164,7 @@ def render(plan: RoughCutPlan, out_path: str | Path, height: int = 540,
             clip, a, b = parts[n]
             what = "a gap" if clip is None else f"clip {plan.clips.index(clip)} ({Path(clip.source_path).name})"
             turn = plan.source_turns.get(clip.source_path, 0) if clip else 0
-            _run(_piece(ffmpeg, clip, b - a, sample(b) - sample(a), size, rate, work / f"{n:05d}.mkv", turn), what)
+            _run(_piece(ffmpeg, clip, b - a, sample(b) - sample(a), size, rate, work / f"{n:05d}.mkv", turn, quality), what)
             done += 1
             if on_progress:
                 on_progress(done, len(parts))
@@ -188,8 +195,8 @@ def render(plan: RoughCutPlan, out_path: str | Path, height: int = 540,
         if hdr.get("hlg") and converted:  # the converted pieces are Rec.709: say so for the whole file
             args += ["-vf", _REC709]
         partial = work / "preview.mp4"
-        args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                 "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(partial)]
+        args += ["-c:v", "libx264", *_QUALITY[quality][1], "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", _QUALITY[quality][2], "-movflags", "+faststart", str(partial)]
         _run(args, "the joined preview")
         frames = _count_frames(partial)
         if frames != lay.total_frames:

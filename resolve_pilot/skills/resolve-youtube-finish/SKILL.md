@@ -32,7 +32,7 @@ The last steps after the cut: sound, chapters, thumbnail, render, check.
    - Get the chosen frame at full size with `grab_frames(path, at_seconds=[t], width=1920, keep_files=true)`.
 4. **Render** — Use `queue_render(preset="YouTube - 1080p", start=true)`. Keep the returned `job_id` even if starting fails. Poll `render_status(job_id=...)` and check `succeeded`. Without an ID, `done` only indicates that the queue is idle. For Shorts and Instagram too: `render_versions(start=true)` queues 16:9, 9:16 and 1:1 in one call; the crops are centred, so look at them first when the subject is off-centre.
 5. **Check** — `check_delivery(path, target="youtube")` on the rendered file. `problems` have to be fixed before uploading; tell the user about `warnings` and let them decide.
-6. **A Short from it** — `fill_frame(path, start_seconds=..., end_seconds=...)` gives a 1080x1920 MP4 with the whole picture over a blurred copy. For `mode="crop"`, look with `grab_frames` first and set `position` so the person stays in. Then `check_delivery(..., target="shorts")`.
+6. **A Short from it** — `fill_frame(path, start_seconds=..., end_seconds=...)` gives a 1080x1920 MP4 with the whole picture over a blurred copy. For `mode="crop"`, look with `grab_frames` first and set `position` so the person stays in. Then `check_delivery(..., target="shorts")`. For several, with captions, follow the resolve-shorts guide.
 
 ## Example
 

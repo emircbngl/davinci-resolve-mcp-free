@@ -18,11 +18,26 @@ One long talk, podcast or stream in; several captioned vertical videos out.
    A stretch the list does not have is fine: find it in the transcript and pass its words.
 4. **`find_shorts(transcript_id, make=[{"from_word": "12.0", "to_word": "15.7", "title": "Why screws fail"}])`**: one plan per Short. Pauses over half a second are shortened (`max_pause_seconds`). `scan_speech(transcript_id)` gives fillers and repeats for `drop_words`.
 5. **`render_preview(plan_id)`** and read `issues`. `cut_report.tight` cuts had no pause to sit in. Change details with `edit_plan`. Show the user the previews before going on.
-6. **Into Resolve**, one Short at a time:
-   1. `export_fcpxml(plan_id)`, then `import_timeline(path, plan_id=...)`; stop if `plan_check.ok` is false.
-   2. `make_format_version(aspect="9:16")`: a vertical copy, cropped to the middle. Look with `timeline_frames`; if the speaker is not in the middle, move the picture with `set_clip_properties` (Pan).
-   3. `add_subtitles(plan_id=..., max_chars_per_line=32)`: the captions follow the cut. Do this on the vertical copy.
-   4. `queue_render(format="mp4", codec="H264", width=1080, height=1920)`, then `render_status(job_id=...)`.
+6. **Finish them**, one of two ways.
+
+### Finished files, without Resolve
+
+`make_shorts(plan_ids=[...])` makes all of them in one call: 1080x1920, captions that light up word by word, -14 LUFS, and `check_delivery` on each. Use it when nobody needs to edit the Shorts by hand. It works in every edition and on every system.
+
+- `mode="blur"` (default) keeps the whole picture. For `mode="crop"`, look with `grab_frames` first and set `position` so the speaker stays in; Shorts that need another position go in a call of their own.
+- `music_path` lays a song under them, quieter while someone speaks.
+- Look at each file with `read_video(path)` before calling it done: is the speaker in, do the captions cover a face?
+
+When the user is in a hurry, `make_shorts(transcript_id=..., make=[...])` skips steps 4 and 5.
+
+### In Resolve, to edit further
+
+One Short at a time:
+
+1. `export_fcpxml(plan_id)`, then `import_timeline(path, plan_id=...)`; stop if `plan_check.ok` is false.
+2. `make_format_version(aspect="9:16")`: a vertical copy, cropped to the middle. Look with `timeline_frames`; if the speaker is not in the middle, move the picture with `set_clip_properties` (Pan).
+3. Captions, on the vertical copy: `make_word_captions(plan_id=..., place={"start_seconds": 0})` lights up each word. For captions the user can edit in Resolve, `add_subtitles(plan_id=..., max_chars_per_line=32)`. Not both.
+4. `render_versions(aspects=["timeline"], start=true)` renders the open timeline as it is. Then `render_status(job_id=...)` and `check_delivery(path, target="shorts")`.
 
 To keep the whole picture and not crop it, make the plan with `aspect="9:16"` and leave out `make_format_version`: the picture then sits inside the vertical frame, with bars above and below.
 

@@ -23,23 +23,27 @@ import sys
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from pydantic import validate_call
 
-from resolve_pilot import __version__, control, mcp_server
+from resolve_pilot import __version__, _ffmpeg, control, mcp_server
 from resolve_pilot._paths import state_dir
-from resolve_pilot.editorial import store
+from resolve_pilot.editorial import store, translation
 from resolve_pilot.resolve_app import version_at_least
+from resolve_pilot.transcribe import store as transcripts
 
 ISSUES = "https://github.com/emircbngl/davinci-resolve-mcp-free/issues/new"
 MAX_URL = 7000            # GitHub refuses much longer ones
 COLORS = ("red", "green", "blue")
 WHITE_BOX = "box"         # black with a white box in the middle: a zoom changes its brightness
 NOT_COVERED = ("apply_lut (copies a file into Resolve's LUT folder), screenshot_resolve, send_keystroke, "
-               "menu_pick and open_ai_feature (they act on the screen), export_chapters")
+               "menu_pick and open_ai_feature (they act on the screen), transcribe_audio (loads a speech model), "
+               "manage_renders save_preset (the preset would stay), export_chapters")
 
 
 class Failed(Exception):
@@ -215,6 +219,11 @@ class Run:
             self.check(rgb[i] > 60 and rgb[i] > 2 * others,
                        f"the picture at {at} s should be {name}, its average colour is {_rgb(rgb)}")
 
+    def grey(self, at: float) -> bool:
+        """Whether the picture there has no colour left (a graded test clip)."""
+        rgb = self.look(at)[0]
+        return max(rgb) - min(rgb) < 12
+
     # Building blocks --------------------------------------------------------------------
 
     def fresh(self, *names: str) -> str:
@@ -225,6 +234,31 @@ class Run:
             {"source": self.media[n], "in_seconds": 2, "duration_seconds": 3} for n in names or COLORS])
         self.fps = float(out["timeline"]["fps"])
         return title
+
+    def rendered(self, job: str) -> dict[str, Any]:
+        """Wait for a render job that was started; its row in the queue."""
+        deadline = time.monotonic() + 180
+        status: dict[str, Any] = {}
+        try:
+            while not status.get("done") and time.monotonic() < deadline:
+                status = self.ask("render_status", job_id=job, wait_seconds=20)
+                if not status.get("done"):
+                    time.sleep(1)
+        finally:
+            if not status.get("done"):
+                self.ask("run_lua", code="rp.project():StopRendering()")
+        self.check(status.get("succeeded"), f"the render ended as {_short(status)}")
+        return status["jobs"][0]
+
+    def versions(self, *aspects: str) -> list[dict[str, Any]]:
+        """render_versions, started, as H.264; as ProRes where this Resolve has no H.264."""
+        args = dict(aspects=list(aspects), target_dir=str(self.folder), name=f"version-{time.monotonic_ns()}", start=True)
+        out = self.ask("render_versions", recipe="web", **args)
+        if not out.get("ok") and not any(v.get("job_id") for v in out.get("versions") or []):
+            self.notes.append(f"no H.264: {out.get('error')}")
+            return self.do("render_versions", recipe="master", **args)["versions"]
+        self.check(out.get("ok"), f"render_versions: {out.get('error')} {_short(out.get('versions'))}")
+        return out["versions"]
 
 
 def _rgb(rgb: tuple[float, ...]) -> str:
@@ -590,21 +624,251 @@ def _(r: Run) -> None:
             raise Failed(f"queue_render: {out.get('error')}; codecs for mov: {choice}")
         out = r.do("queue_render", format="mov", codec=codec, **wanted)
     r.check(out.get("ok"), f"queue_render: {out.get('error')}")
-    job, deadline = out["job_id"], time.monotonic() + 180
-    status: dict[str, Any] = {}
-    try:
-        while not status.get("done") and time.monotonic() < deadline:
-            status = r.ask("render_status", job_id=job, wait_seconds=20)
-            if not status.get("done"):
-                time.sleep(1)
-    finally:
-        if not status.get("done"):
-            r.ask("run_lua", code="rp.project():StopRendering()")
-    r.check(status.get("succeeded"), f"the render ended as {_short(status)}")
-    info = r.do("probe_media", path=status["jobs"][0]["output"])
+    output = r.rendered(out["job_id"])["output"]
+    info = r.do("probe_media", path=output)
     r.check(abs(info["duration_seconds"] - 2) < 0.2, f"2 s were asked for, the file has {info['duration_seconds']} s")
-    seen = mcp_server._mean_rgb(status["jobs"][0]["output"])
+    seen = mcp_server._mean_rgb(output)
     r.check(seen and seen[1] > 2 * seen[0], f"the first rendered frame should be green, it is {seen and _rgb(tuple(seen))}")
+
+
+@step("mark_in_out")
+def _(r: Run) -> None:
+    r.fresh()
+    marks = r.do("mark_in_out", action="set", start_seconds=3, end_seconds=6)["marks"]
+    r.check(marks and all(r.near(m["in_seconds"], 3) and r.near(m["out_seconds"], 6) for m in marks),
+            f"3-6 s were marked, Resolve has {_short(marks)}")
+    r.notes.append(f"the in mark at 3 s is frame {marks[0]['in_frame']}")
+    left = r.do("mark_in_out", action="clear")["marks"]
+    r.check(not left, f"marks left after clearing: {_short(left)}")
+
+
+@step("clip_takes")
+def _(r: Run) -> None:
+    r.fresh("red", "green")
+    out = r.do("clip_takes", index=0, action="add", source=r.media["blue"], in_seconds=1)
+    number = {c: next((t["take"] for t in out["takes"] if c in (t["name"] or "")), None) for c in ("red", "blue")}
+    r.check(all(number.values()), f"the takes are {_short(out['takes'])}")
+    r.notes.append(f"after adding, take {out.get('selected_take')} of {len(out['takes'])} is selected")
+    r.do("clip_takes", index=0, action="select", take=number["blue"])
+    r.colors((0.1, "blue"), (2.9, "blue"), (3.1, "green"))
+    r.do("clip_takes", index=0, action="select", take=number["red"])
+    r.colors((1.5, "red"), (4.5, "green"))
+    r.do("clip_takes", index=0, action="finalize")
+    r.colors((1.5, "red"), (4.5, "green"))
+
+
+@step("group_clips")
+def _(r: Run) -> None:
+    r.fresh()
+    r.do("group_clips", action="unlink", clips=["V1:0"])
+    r.do("group_clips", action="link", clips=["V1:0", "A1:0"])
+    r.do("group_clips", action="compound", clips=["V1:0", "V1:1"], name="Grup")
+    r.layout("V1", ("Grup", 0, 6), ("blue", 6, 9))
+    r.colors((1.5, "red"), (4.5, "green"), (7.5, "blue"))
+    r.notes.append("sound after the compound: " + ", ".join(
+        f"{c['name']} {c['start_seconds']:g}+{c['duration_seconds']:g} s" for c in r.clips("A1")))
+
+
+@step("render_versions", "render_versions", "manage_renders", "render_status")
+def _(r: Run) -> None:
+    title = r.fresh()
+    r.check(r.do("manage_renders")["presets"], "Resolve lists no render presets")
+    made = r.versions("9:16", "1:1")
+    for v in made:
+        info = r.do("probe_media", path=r.rendered(v["job_id"])["output"])
+        w, h = map(int, v["aspect"].split(":"))
+        r.check(abs(info["width"] / info["height"] - w / h) < 0.01, f"{v['aspect']} came out {info['width']}x{info['height']}")
+        r.check(abs(info["duration_seconds"] - 9) < 0.2, f"{v['aspect']} lasts {info['duration_seconds']} s, not 9")
+    r.check(r.state()["name"] == title, "the timeline that was open is not the current one any more")
+    r.do("manage_renders", action="clear")
+    left = {j.get("job_id") for j in r.do("render_status").get("jobs") or []} & {v["job_id"] for v in made}
+    r.check(not left, f"{len(left)} finished jobs are still in the queue")
+
+
+@step("media pool", "media_pool", "edit_media_pool", "import_media")
+def _(r: Run) -> None:
+    items = r.do("import_media", paths=[r.media["green"], r.media["pal"]], bin="Selftest/Pool")["items"]
+    ids = [i["media_pool_id"] for i in items]
+    r.do("edit_media_pool", action="set", media_pool_ids=ids[:1], add_flags=["Green"],
+         metadata=[{"field": "Comments", "value": "Şarkı"}])
+    seen = r.do("media_pool", media_pool_ids=ids[:1], include_metadata=True)["clips"][0]
+    r.check("Green" in (seen.get("flags") or []) and "Şarkı" in _short(seen.get("metadata")), f"written, but read as {_short(seen)}")
+    r.do("edit_media_pool", action="move", media_pool_ids=ids, bin="Selftest/Moved")
+    found = {c["media_pool_id"] for c in r.do("media_pool", bin="Selftest/Moved")["clips"]}
+    r.check(found == set(ids), f"{len(found)} of 2 clips are in the new bin")
+    unused = {c["media_pool_id"] for c in r.do("media_pool", find="unused", bin="Selftest/Moved")["clips"]}
+    r.check(unused == set(ids), f"{len(unused)} of 2 clips that are on no timeline were called unused")
+    plan = r.do("edit_media_pool", action="sort", from_bin="Selftest/Moved", by=["date"], bin="Selftest/Sorted")
+    r.check(plan["would_move"] == 2, f"sort should want to move both clips: {_short(plan)}")
+    r.do("edit_media_pool", action="sort", from_bin="Selftest/Moved", by=["date"], bin="Selftest/Sorted", preview=False)
+    left = r.do("media_pool", bin="Selftest/Sorted")["clips"]
+    r.check({c["media_pool_id"] for c in left} == set(ids), f"after sorting, {len(left)} of 2 clips are in the sorted bins")
+
+
+@step("proxies", "make_proxies", "edit_media_pool", "media_pool")
+def _(r: Run) -> None:
+    clip = r.do("import_media", paths=[r.media["blue"]], bin="Selftest/Proxies")["items"][0]["media_pool_id"]
+    made = r.do("make_proxies", paths=[r.media["blue"]], height=240)
+    file = (made["made"] + made["already_there"])[0]
+    r.do("edit_media_pool", action="link_proxy", media_pool_ids=[clip], proxy_path=str(Path(file).parent), preview=False)
+    proxy = r.do("media_pool", media_pool_ids=[clip], include_metadata=True)["clips"][0].get("proxy")
+    r.check(proxy, "Resolve shows no proxy on the clip after linking one")
+    r.do("edit_media_pool", action="unlink_proxy", media_pool_ids=[clip])
+
+
+@step("grade_versions", "grade_versions", "grade_clips")
+def _(r: Run) -> None:
+    r.fresh()
+    first = r.do("grade_versions", indices=[0])["clips"][0]["current"]
+    r.do("grade_versions", action="add", name="gri", indices=[0])
+    r.do("grade_clips", indices=[0], saturation=0)
+    r.check(r.grey(1.5), "the grade on the new version is not in the picture")
+    r.do("grade_versions", action="load", name=first, indices=[0])
+    r.colors((1.5, "red"))
+    r.do("grade_versions", action="load", name="gri", indices=[0])
+    r.check(r.grey(1.5), "loading the version again did not bring its grade back")
+    r.do("grade_versions", action="load", name=first, indices=[0])
+    r.do("grade_versions", action="rename", name="gri", new_name="soluk", indices=[0])
+    left = r.do("grade_versions", action="delete", name="soluk", indices=[0])["clips"][0]["versions"]
+    r.check(left == [first], f"the versions left are {left}")
+
+
+@step("color_groups")
+def _(r: Run) -> None:
+    r.fresh()
+    name = f"Selftest {time.monotonic_ns()}"
+    r.do("color_groups", action="assign", group=name, indices=[0, 2])
+    r.do("color_groups", action="unassign", indices=[2])
+    groups = {g["group"]: [c["index"] for c in g["clips_here"]] for g in r.do("color_groups")["groups"]}
+    r.check(groups.get(name) == [0], f"clip 0 alone should be in the group: {_short(groups)}")
+    r.do("color_groups", action="delete", group=name)
+
+
+@step("color_nodes", "color_nodes", "grade_clips")
+def _(r: Run) -> None:
+    r.fresh()
+    r.do("grade_clips", indices=[0], saturation=0)
+    r.check(r.do("color_nodes", indices=[0])["clips"][0]["nodes"], "the graded clip lists no nodes")
+    r.do("color_nodes", action="disable", nodes=[1], indices=[0])
+    r.colors((1.5, "red"))
+    r.do("color_nodes", action="enable", nodes=[1], indices=[0])
+    r.check(r.grey(1.5), "switching the node on again did not bring the grade back")
+
+
+@step("save_grade", "save_grade", "grade_clips")
+def _(r: Run) -> None:
+    r.fresh()
+    r.do("grade_clips", indices=[1], saturation=0)
+    for to in ("lut", "drx"):
+        path = Path(r.do("save_grade", index=1, to=to, out_path=str(r.folder / f"grade-{time.monotonic_ns()}"))["path"])
+        r.check(path.is_file() and path.stat().st_size, f"no {to} file was written")
+    r.do("save_grade", index=1, to="still", album="Selftest", label="gri")
+
+
+@contextmanager
+def spoken(r: Run) -> Iterator[str]:
+    """A transcript of the red clip as Whisper would store it; it and what is made from it go afterwards."""
+    said = (("Why do most people film in the dark?", 0.0), ("Open the window and wait.", 3.7), ("That is all.", 6.2))
+    rows = []
+    for text, start in said:
+        words = [{"start": round(start + i * 0.4, 2), "end": round(start + i * 0.4 + 0.4, 2), "text": w}
+                 for i, w in enumerate(text.split())]
+        rows.append({"start": start, "end": words[-1]["end"], "text": text, "words": words})
+    tid = f"t-{time.monotonic_ns() % 16 ** 12:012x}"
+    source = str(Path(r.media["red"]).resolve())
+    file = transcripts.transcripts_dir() / f"{tid}.json"
+    file.write_text(json.dumps({
+        "transcript_id": tid, "source_path": source, "engine": "selftest", "model": "none", "language": "en",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "segments": rows, "text": " ".join(t for t, _ in said)}),
+        encoding="utf-8")
+    plans = set(store.plans_dir().glob("*.json"))
+    try:
+        yield tid
+    finally:
+        file.unlink(missing_ok=True)
+        for plan in set(store.plans_dir().glob("*.json")) - plans:
+            if tid in plan.read_text(encoding="utf-8"):
+                plan.unlink(missing_ok=True)
+
+
+@step("Shorts in Resolve", "find_shorts", "export_fcpxml", "import_timeline", "make_format_version",
+      "make_word_captions", "render_versions", "render_status", "check_delivery")
+def _(r: Run) -> None:
+    # The whole way of the resolve-shorts guide, from a transcript to a file that is ready to upload.
+    with spoken(r) as tid:
+        best = r.do("find_shorts", transcript_id=tid, min_seconds=3, max_seconds=8)["candidates"][0]
+        short = r.do("find_shorts", transcript_id=tid, make=[
+            {"from_word": best["from_word"], "to_word": best["to_word"], "title": "Selftest Short"}])["shorts"][0]
+        file = r.do("export_fcpxml", plan_id=short["plan_id"], out_path=str(r.folder / f"short-{time.monotonic_ns()}.fcpxml"))
+        r._timelines += 1
+        name = f"short {r._timelines}"
+        landed = r.do("import_timeline", path=file["path"], timeline_name=name, plan_id=short["plan_id"])
+        r.check(landed["plan_check"]["ok"], f"the timeline is not the plan: {_short(landed['plan_check'])}")
+        r.do("make_format_version", aspect="9:16")
+        plain = r.look(0.6)[0]
+        out = r.do("make_word_captions", plan_id=short["plan_id"], size=0.14, max_words=3, place={"start_seconds": 0},
+                   out_path=str(r.folder / f"overlay-words-{time.monotonic_ns()}.mov"))
+        r.check(out["placed"].get("ok"), f"the captions were not placed: {_short(out['placed'])}")
+        r.check(_differ(plain, r.look(0.6)[0]), "the captions are not in the picture")
+        path = r.rendered(r.versions("timeline")[0]["job_id"])["output"]
+        checked = r.do("check_delivery", path=path, target="shorts")
+        r.check(checked["ready"], f"not ready to upload: {_short(checked['problems'])}")
+        r.check(abs(checked["measured"]["duration_seconds"] - short["seconds"]) < 0.2,
+                f"the Short should last {short['seconds']} s, the file has {checked['measured']['duration_seconds']}")
+
+
+# These need no Resolve; they show whether this computer's ffmpeg does what the tools expect of it.
+
+@step("Shorts without Resolve", "make_shorts", "search_transcripts", "suggest_broll", "translate_captions")
+def _(r: Run) -> None:
+    with spoken(r) as tid:
+        r.check(r.do("search_transcripts", queries=["windows", "window"], folder=str(r.folder))["hit_count"] >= 1,
+                "the word 'window' was not found")
+        r.do("suggest_broll", transcript_id=tid)
+        draft = r.do("translate_captions", transcript_id=tid, language="tr")
+        srt = r.folder / f"tr-{time.monotonic_ns()}.srt"
+        try:
+            r.do("translate_captions", draft_id=draft["draft_id"], out_path=str(srt),
+                 lines=[{"index": i, "text": f"Satır {i}"} for i in range(draft["caption_count"])])
+        finally:
+            translation._path(draft["draft_id"]).unlink(missing_ok=True)
+        r.check(srt.read_text(encoding="utf-8").count("Satır") == draft["caption_count"], "translated lines are missing")
+        made = r.do("make_shorts", transcript_id=tid, make=[{"from_word": "0", "to_word": "1"}],
+                    out_dir=str(r.folder / "Shorts"))["shorts"][0]
+        r.check(made["ready"] and made["captions"], f"the Short came out as {_short(made)}")
+
+
+@step("sound tools", "sync_audio", "clean_audio")
+def _(r: Run) -> None:
+    # Bursts of noise nobody could line up by accident; the camera started 2 s after the recorder.
+    talk, camera = r.folder / "recorder.wav", r.folder / "camera.mov"
+    _ffmpeg.run(["-f", "lavfi", "-i", "anoisesrc=r=48000:d=14:seed=7:a=0.4", "-af",
+                 "bandpass=f=900:width_type=h:w=1200,volume='0.05+0.95*gt(sin(t*t*1.7),0.2)':eval=frame", "-y", talk],
+                "make a test sound")
+    _ffmpeg.run(["-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=10", "-ss", "2", "-i", talk, "-filter_complex",
+                 "[1:a]volume=0.3[a];anoisesrc=r=48000:d=10:seed=3:a=0.01[n];[a][n]amix=duration=first[s]",
+                 "-map", "0:v", "-map", "[s]", "-t", "10", "-c:v", "prores_ks", "-c:a", "pcm_s16le", "-y", camera],
+                "make a test video")
+    out = r.do("sync_audio", video_path=str(camera), audio_path=str(talk), out_path=str(r.folder / "synced.mov"), overwrite=True)
+    r.check(abs(out["offset_seconds"] - 2) < 0.01, f"the recorder started 2 s earlier, found: {out['offset_seconds']} s")
+    clean = r.do("clean_audio", path=str(camera), out_path=str(r.folder / "clean.wav"), overwrite=True)
+    r.check(clean["noise_floor_after_db"] < clean["noise_floor_before_db"] - 3, f"the noise stayed: {_short(clean)}")
+
+
+@step("picture tools", "stabilize_clip", "fill_frame", "match_color", "convert_subtitles")
+def _(r: Run) -> None:
+    steady = r.do("stabilize_clip", path=r.media[WHITE_BOX], end_seconds=2, out_path=str(r.folder / "steady.mov"), overwrite=True)
+    r.notes.append(f"steadied with {steady['method']}")
+    tall = r.do("fill_frame", path=r.media["red"], end_seconds=2, out_path=str(r.folder / "tall.mp4"), overwrite=True)
+    info = r.do("probe_media", path=tall["path"])
+    r.check((info["width"], info["height"]) == (1080, 1920), f"fill_frame made {info['width']}x{info['height']}")
+    match = json.loads(r.ask("match_color", path=r.media["red"], reference_path=r.media["pal"]).content[0].text)
+    r.check(match["ok"] and match["difference_after"] <= match["difference_before"] + 0.01, f"match_color: {_short(match)}")
+    srt = r.folder / "convert.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nGüle güle\n\n", encoding="utf-8")
+    vtt = r.do("convert_subtitles", path=str(srt), to="vtt", shift_seconds=1, out_path=str(r.folder / "convert.vtt"), overwrite=True)
+    text = Path(vtt["path"]).read_text(encoding="utf-8")
+    r.check("00:02.000" in text and "Güle güle" in text, f"the converted file holds {_short(text)}")
 
 
 @step("open_page")

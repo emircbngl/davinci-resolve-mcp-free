@@ -11,7 +11,7 @@ Tool groups:
 - smart:    find_shorts, search_transcripts, translate_captions, suggest_broll
 - export:   export_fcpxml, export_srt, render_preview, make_word_captions
 - files:    sync_audio, clean_audio, stabilize_clip, fill_frame, match_color, make_proxies,
-            convert_subtitles, check_delivery (ffmpeg only, no Resolve)
+            convert_subtitles, make_shorts, check_delivery (ffmpeg only, no Resolve)
 - resolve:  get_resolve_state, import_timeline, add_markers, add_quality_markers,
             set_clip_color, apply_lut, queue_render, render_status, open_page, run_lua,
             list_lua_snippets, render_lua_snippet
@@ -76,7 +76,7 @@ from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import broll, captions, review, shorts, transcript_search, translation, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store, subtitles
-from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays, word_captions
+from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays, shorts_video, word_captions
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -1761,6 +1761,28 @@ class ShortIn(BaseModel):
         "Words to leave out inside it, as in plan_from_transcript."))
 
 
+def _cut_shorts(data: dict[str, Any], make: list[ShortIn], max_pause_seconds: float | None,
+                aspect: str = "source") -> list[tuple[roughcut.RoughCutPlan, dict[str, Any]]]:
+    """A plan and its cut report for each chosen Short; nothing is stored yet."""
+    segs, levels = transcripts.transcript_segments(data), transcripts.transcript_levels(data)
+    # Every range is checked before the first cut.
+    ranges = [shorts.word_range(segs, s.from_word, s.to_word) for s in make]
+    plans = []
+    for pick, (indices, drop) in zip(make, ranges):
+        plan, report = roughcut.transcript_cut(
+            data["source_path"], segs, title=pick.title or "Short", segment_indices=indices,
+            levels=levels, drop_words=drop + pick.drop_words, max_pause_seconds=max_pause_seconds)
+        if not plan.clips:
+            raise ValueError(f"Nothing is left of {pick.from_word}-{pick.to_word} to cut.")
+        if not pick.title:
+            plan.title = _clip_text(" ".join(c.rationale.partition(": ")[2] for c in plan.clips), 40)
+        if aspect != "source":
+            plan.width, plan.height = lua_lib.ASPECTS[aspect]
+        plan.transcript_ids[plan.clips[0].source_path] = data["transcript_id"]
+        plans.append((plan, report))
+    return plans
+
+
 @tool(WRITE_FILES, title="Find and cut Shorts")
 def find_shorts(
     transcript_id: Annotated[str, Field(description="From transcribe_audio, with word timings.")],
@@ -1785,10 +1807,8 @@ def find_shorts(
     the talk, and move the edges if the hook comes a sentence later.
 
     Second call with `make`: one plan per Short (`plan_id`), cut like plan_from_transcript,
-    with its transcript remembered. Watch each with render_preview. Then export_fcpxml,
-    import_timeline(plan_id=...), make_format_version(aspect='9:16') and
-    add_subtitles(plan_id=..., max_chars_per_line=32). The resolve-shorts guide has the
-    whole way.
+    with its transcript remembered. Watch each with render_preview. Then make_shorts(plan_ids)
+    makes finished files with captions, or the resolve-shorts guide leads through Resolve.
     """
     data = transcripts.require_transcript(transcript_id)
     segs = transcripts.transcript_segments(data)
@@ -1811,21 +1831,7 @@ def find_shorts(
                                 "[{from_word, to_word, title}].")
         return out
 
-    # Check every range before the first plan is stored.
-    ranges = [shorts.word_range(segs, s.from_word, s.to_word) for s in make]
-    plans = []
-    for pick, (indices, drop) in zip(make, ranges):
-        plan, report = roughcut.transcript_cut(
-            data["source_path"], segs, title=pick.title or "Short", segment_indices=indices,
-            levels=levels, drop_words=drop + pick.drop_words, max_pause_seconds=max_pause_seconds)
-        if not plan.clips:
-            raise ValueError(f"Nothing is left of {pick.from_word}-{pick.to_word} to cut.")
-        if not pick.title:
-            plan.title = _clip_text(" ".join(c.rationale.partition(": ")[2] for c in plan.clips), 40)
-        if aspect != "source":
-            plan.width, plan.height = lua_lib.ASPECTS[aspect]
-        plan.transcript_ids[plan.clips[0].source_path] = transcript_id
-        plans.append((plan, report))
+    plans = _cut_shorts(data, make, max_pause_seconds, aspect)
     made = []
     for plan, report in plans:
         pid = store.save_plan(plan)
@@ -1836,7 +1842,8 @@ def find_shorts(
         row.update({k: v for k, v in checked.items() if v})
         made.append(row)
     return {"transcript_id": transcript_id, "shorts": made, "next_step": (
-        "render_preview(plan_id) to watch each one. In Resolve, per Short: export_fcpxml, "
+        "render_preview(plan_id) to watch each one. make_shorts(plan_ids=[...]) makes finished files. "
+        "Or in Resolve, per Short: export_fcpxml, "
         "import_timeline(plan_id=...), make_format_version('9:16') if the frame is still wide, "
         "add_subtitles(plan_id=..., max_chars_per_line=32), queue_render.")}
 
@@ -2535,6 +2542,110 @@ def convert_subtitles(
     return {"ok": True, "path": str(target), "subtitles": len(cues), "dropped_before_start": dropped,
             "overlaps_fixed": fixed, "too_fast": subtitles.too_fast(cues)[:50],
             "first": round(cues[0].start, 3), "last": round(cues[-1].end, 3)}
+
+
+_SHORTS: dict[str, dict[str, Any]] = {}   # finished make_shorts jobs, so a repeat is not a new file
+
+
+@tool(WRITE_FILES, title="Make finished Shorts")
+def make_shorts(
+    transcript_id: Annotated[str | None, Field(description="From transcribe_audio, with make.")] = None,
+    make: Annotated[list[ShortIn] | None, Field(min_length=1, max_length=20, description=(
+        "The stretches to make, as in find_shorts."))] = None,
+    plan_ids: Annotated[list[str] | None, Field(min_length=1, max_length=20, description=(
+        "Instead: plans from find_shorts or plan_from_transcript, e.g. after edit_plan."))] = None,
+    mode: Annotated[Literal["blur", "crop"], Field(description=(
+        "As in fill_frame. blur: the whole picture over a blurred copy. crop: cut to fill."))] = "blur",
+    position: Annotated[float, Field(ge=0, le=1, description=(
+        "crop: which part to keep, 0 left, 0.5 middle, 1 right."))] = 0.5,
+    captions_style: Annotated[Literal["color", "box", "none"], Field(description=(
+        "How the spoken word is lit, as in make_word_captions."))] = "color",
+    max_words: Annotated[int, Field(ge=1, le=12, description="Words on screen at once.")] = 4,
+    uppercase: bool = False,
+    music_path: Annotated[str | None, Field(description="Music to lay under it, quieter while someone speaks.")] = None,
+    max_pause_seconds: Annotated[float | None, Field(ge=0, le=10, description=(
+        "With make: shorten longer pauses to this. null leaves them."))] = 0.5,
+    target: Literal["shorts", "reels", "tiktok"] = "shorts",
+    out_dir: Annotated[str | None, Field(description="Default: a Shorts folder beside the source.")] = None,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Finished vertical videos from a long talk in one call: cut, 1080x1920, word-by-word captions,
+    -14 LUFS, checked for upload. Needs no Resolve. Choose the stretches with find_shorts first.
+
+    Each Short comes with `path`, `plan_id` and what check_delivery found; one that fails
+    does not stop the others (`error`). Takes a few times as long as the Shorts play: on
+    status='running' call again with the same arguments. Look at each with read_video
+    or grab_frames before calling it done. For crop, set position so the speaker stays in;
+    Shorts that need another position go in a call of their own. To change a cut, edit_plan
+    its plan_id and pass plan_ids. To finish one in Resolve instead, see the
+    resolve-shorts guide.
+    """
+    if (make is None) == (plan_ids is None) or (make is None) != (transcript_id is None):
+        raise ValueError("Pass transcript_id with make, or plan_ids alone.")
+    music = _source(music_path) if music_path else None
+    if music:
+        _need_audio(music)
+    if plan_ids:
+        chosen = [(pid, store.load_plan(pid)) for pid in dict.fromkeys(plan_ids)]
+        for pid, plan in chosen:
+            if errors := roughcut.validate_plan(plan)["errors"]:
+                raise ValueError(f"Fix the errors of {pid} first (edit_plan): " + "; ".join(errors))
+    else:
+        data = transcripts.require_transcript(transcript_id)
+        chosen = [(None, plan) for plan, _ in _cut_shorts(data, make, max_pause_seconds)]
+    for _, plan in chosen:
+        shorts_video.refuse(plan)
+    key = "shorts-" + hashlib.sha1(repr([
+        [(pid, plan.to_dict()) for pid, plan in chosen], mode, position, captions_style, max_words, uppercase,
+        str(music), target, out_dir]).encode()).hexdigest()[:14]
+    done = _SHORTS.get(key)
+    if done is not None and not _jobs.is_running(key) and all(Path(s["path"]).is_file() for s in done["shorts"]):
+        return {"status": "done", **done}
+
+    def one(pid: str, plan: roughcut.RoughCutPlan) -> dict[str, Any]:
+        said, style = None, None
+        if captions_style != "none":
+            said = _spoken_words(pid, None, [])
+            w, h = finishing.FRAMES[shorts_video.ASPECT]
+            style = word_captions.Style(
+                width=w, height=h, fps=plan.fps, style=captions_style, max_words=max_words, uppercase=uppercase,
+                highlight=(1.0, 0.85, 0.0) if captions_style == "color" else (0.95, 0.35, 0.2),
+                language=said["language"])
+        folder = Path(out_dir).expanduser() if out_dir else Path(plan.clips[0].source_path).parent / "Shorts"
+        if not out_dir and not os.access(folder if folder.is_dir() else folder.parent, os.W_OK):
+            folder = state_dir("exports")
+        slug = re.sub(r"[^\w\-]+", "_", plan.title).strip("_") or "short"
+        final = _write_reserved(_reserve(folder / f"{slug}.mp4"), True, lambda p: shorts_video.render(
+            plan, p, said and said["pieces"], said["until"] if said else 0.0, style, mode, position, music, target))
+        if said and said["warnings"]:
+            final["caption_warnings"] = said["warnings"]
+        return final
+
+    def work(report) -> dict[str, Any]:
+        rows, failure = [], None
+        for n, (pid, plan) in enumerate(chosen):
+            report(n, len(chosen))
+            pid = pid or store.save_plan(plan)
+            row: dict[str, Any] = {"title": plan.title, "plan_id": pid}
+            try:
+                row.update(one(pid, plan))
+            except Exception as e:   # one bad Short does not take the others with it
+                failure, row["error"] = e, _explain(e)
+            rows.append(row)
+        made = sum("path" in r for r in rows)
+        if not made:
+            raise failure
+        result = {"ok": made == len(rows), "made": made, "shorts": rows, "next_step": (
+            "Look at each with read_video(path) or grab_frames(path), then show the user the files.")}
+        if result["ok"]:
+            _SHORTS[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        finished, total = job["progress"] or [0, len(chosen)]
+        return {**_job_running(job, "making the Shorts", "make_shorts"), "finished": finished, "shorts": total}
+    return {"status": "done", **job["result"]}
 
 
 @tool(READ, title="Check a finished video before upload")

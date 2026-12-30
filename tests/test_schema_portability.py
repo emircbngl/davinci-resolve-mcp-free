@@ -195,7 +195,7 @@ def test_server_instructions_do_not_name_a_client():
 def test_tool_details_are_available_on_demand():
     tools = asyncio.run(mcp_server.mcp.list_tools())
     assert len(mcp_server.INSTRUCTIONS) < 600
-    assert sum(len(t.description or "") for t in tools) < 10_000
+    assert sum(len(t.description or "") for t in tools) < 12_500   # 93 tools
     for tool in tools:
         doc = mcp_server.get_workflow_guide(name=tool.name)["guide"]
         assert doc and tool.description == " ".join(doc.partition("\n\n")[0].splitlines())

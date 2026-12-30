@@ -83,7 +83,11 @@ def test_a_tool_that_lies_is_caught_and_the_scratch_project_kept(resolve, capsys
 @pytest.mark.parametrize("broken, name", [
     ("Item.SetProperty = function() return true end", "set_clip_properties"),
     ("Item.SetCDL = function() return true end", "grade_clips"),
-    ("Item.AddFusionComp = nil", "animate_clip fusion")])
+    ("Item.AddFusionComp = nil", "animate_clip fusion"),
+    ("Item.GetNodeGraph = function() return {GetNumNodes = function() return 1 end, GetNodeLabel = function() return '' end, "
+     "GetLUT = function() return '' end, GetToolsInNode = function() end, SetNodeEnabled = function() return true end} end",
+     "color_nodes"),
+    ("getmetatable(mock.project.current).DuplicateTimeline = function() return nil end", "Shorts in Resolve")])
 def test_changes_that_do_not_reach_the_picture_fail(resolve, capsys, broken, name):
     execute(f"local Item = getmetatable(mock.project.current.tracks.video[1][1]) {broken}")
     assert selftest.main(["--yes", "--only", name]) == 1

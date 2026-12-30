@@ -38,10 +38,19 @@ local function zoom_of(it, at)
   return z
 end
 
-local function layer(it, at, under)
+local layer
+function layer(it, at, under)
   local white, base = 0, nil
   local name = it.path or it.name or ""
   local pieces = it.mpi and it.mpi.pieces
+  if it.takes then name = it.takes[it.take].mediaPoolItem.name end
+  if pieces and not pieces[1].comp then   -- a compound of plain clips
+    for _, p in ipairs(pieces) do
+      local inside = at - it.start + it.mpi.pieces_start
+      if p.track_type == "video" and p.start <= inside and p:GetEnd() > inside then return layer(p, inside, under) end
+    end
+    return under
+  end
   local title = it.comp and it.comp.tool or pieces and pieces[1].comp.tool
   if title then
     base = under
@@ -52,7 +61,10 @@ local function layer(it, at, under)
     base, white = { 0, 0, 0 }, math.min(1, z * z / 9)
   else
     base = rgb_of(name)
-    if it.cdl and it.cdl.Saturation and tonumber(it.cdl.Saturation) == 0 then
+    local v = it:GetCurrentVersion()
+    local cdl = (it.cdls or {})[v.versionName .. v.versionType] or (not it.cdls and it.cdl)
+    local off = it.nodes and it.nodes[1].off
+    if cdl and not off and tonumber(cdl.Saturation or 1) == 0 then
       local grey = (base[1] + base[2] + base[3]) / 3
       base = { grey, grey, grey }
     end
@@ -104,6 +116,28 @@ function Project:ExportCurrentFrameAsStill(path)
   return true
 end
 
+-- A grade belongs to the version that is showing, and a node keeps its switch.
+local Item = getmetatable(mock.project.current.tracks.video[1][1])
+local set_cdl, graph, add_version = Item.SetCDL, Item.GetNodeGraph, Item.AddVersion
+function Item:SetCDL(cdl)
+  if not set_cdl(self, cdl) then return false end
+  local v = self:GetCurrentVersion()
+  self.cdls = self.cdls or {}
+  self.cdls[v.versionName .. v.versionType] = cdl
+  return true
+end
+function Item:AddVersion(name, kind)
+  local v = self:GetCurrentVersion()
+  local grade = (self.cdls or {})[v.versionName .. v.versionType]
+  if not add_version(self, name, kind) then return false end
+  if grade then self.cdls[name .. kind] = grade end
+  return true
+end
+function Item:GetNodeGraph()
+  self.nodes = self.nodes or { {} }
+  return graph(self)
+end
+
 -- A render is done at once: the range of the first clip under it, cut with ffmpeg.
 local render_job = Project.AddRenderJob
 function Project:AddRenderJob()
@@ -114,15 +148,25 @@ function Project:AddRenderJob()
   end
   return id
 end
-function Project:StartRendering(id)
-  local j = self.job_info[id]
-  local command = string.format('ffmpeg -loglevel error -y -t %f -i "%s" -c:v mpeg4 "%s/%s"',
-    (j.MarkOut + 1 - j.MarkIn) / 24, j.source, j.TargetDir, j.OutputFilename)
-  self.done = os.execute(command) == 0
-  return self.done
+function Project:StartRendering(jobs)
+  self.done = self.done or {}
+  local all = true
+  for _, id in ipairs(type(jobs) == "table" and jobs or { jobs }) do
+    local j = self.job_info[id]
+    local command = string.format('ffmpeg -loglevel error -y -stream_loop -1 -t %f -i "%s" -vf scale=%d:%d,setsar=1 -c:v %s "%s/%s"',
+      (j.MarkOut + 1 - j.MarkIn) / 24, j.source, j.FormatWidth, j.FormatHeight,
+      "libx264 -preset ultrafast -pix_fmt yuv420p", j.TargetDir, j.OutputFilename)
+    self.done[id] = os.execute(command) == 0
+    all = all and self.done[id]
+  end
+  return all
 end
 function Project:IsRenderingInProgress() return false end
-function Project:GetRenderJobStatus() return { JobStatus = self.done and "Complete" or "Failed", CompletionPercentage = 100 } end
+function Project:GetRenderJobStatus(id)
+  local done = (self.done or {})[id]
+  if done == nil then return { JobStatus = "Ready", CompletionPercentage = 0 } end
+  return { JobStatus = done and "Complete" or "Failed", CompletionPercentage = 100 }
+end
 function Project:StopRendering() end
 
 -- The mock's exports hold no edit: importing one brings back the timeline it was made from.

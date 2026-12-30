@@ -48,7 +48,7 @@ EXPECTED_TOOLS = {
     "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio", "make_overlay", "animate_clip", "keyframe_fusion",
     # files made with ffmpeg alone
     "sync_audio", "clean_audio", "stabilize_clip", "fill_frame", "match_color", "make_proxies",
-    "convert_subtitles", "check_delivery",
+    "convert_subtitles", "check_delivery", "make_shorts",
     # resolve
     "duplicate_title",
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
@@ -398,5 +398,6 @@ def test_advertised_schemas_carry_no_generated_titles():
     # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k, 0.7.0's
     # template tools (list / insert / inspect / set) and edit tools (set_transition, clip_effects,
     # move_clips, speed and fades) to 68k,
-        # the eight ffmpeg file tools (sync_audio to check_delivery) to 72k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 72_000
+    # the eight ffmpeg file tools (sync_audio to check_delivery) to 72k, and the media pool, colour,
+    # render, Shorts and caption tools after them to 90k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 92_000

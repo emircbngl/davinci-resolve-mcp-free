@@ -2,37 +2,28 @@
 
 ## Unreleased
 
-### Fixed
-- `mix_audio` with ffmpeg 6: the music fell silent for seconds at a time when ducking was on. CI now also runs the tests with ffmpeg 6.
-
-## Unreleased
-
-### Fixed
-- Windows: `resolve_pilot_status` and `setup_bridge` read the installed Resolve's version from `Resolve.exe` (or Windows' list of installed programs). On 21.1.2 and later they no longer send Free users to a bridge that cannot start there; they say what works instead. Free and Studio cannot be told apart from outside there, so the answer covers both. On Linux the version is not read, and the agent is told to ask for it first.
-- `setup_bridge(action="install")` no longer says to start the bridge from the menu where it cannot start, and tool results no longer offer it there (any OS).
-
-## Unreleased
-
-From a long video to Shorts. These four tools read transcripts and plans and make no calls to Resolve of their own.
+Many of the new Resolve tools have run only against the test mock so far. `resolve-pilot selftest` shows how they do in a real Resolve.
 
 ### Added
+- `make_shorts`: from a transcript to finished vertical files in one call, without Resolve: cut, 1080x1920, word-by-word captions, -14 LUFS, and the upload check on each. Takes the stretches chosen with `find_shorts`, or plans after `edit_plan`.
+- `resolve-pilot selftest`: one command that tries the tools in the DaVinci Resolve on this computer, in a scratch project, and writes a report. It covers the tools below too, and the whole way from a transcript to a rendered Short.
+- `sync_audio`, `clean_audio`, `stabilize_clip`, `fill_frame`, `match_color`, `make_proxies`, `convert_subtitles`, `check_delivery`: files made or checked with ffmpeg alone.
+- `render_versions` (16:9, 9:16 and 1:1 in one call), `manage_renders`, `mark_in_out`, `clip_takes`, `group_clips`.
+- `grade_versions`, `color_groups`, `color_nodes`, `save_grade`.
+- `media_pool` and `edit_media_pool`: find unused, missing and duplicate clips, write metadata, sort into bins, link proxies.
+- `ripple_shift`, `duplicate_title`, `reset_console`, and `append_clips(close_gaps=true)`.
 - `find_shorts`: stretches of a long talk that stand on their own, made of whole sentences and ranked by wording and pauses, with what speaks for and against each. The chosen ones become plans, so previews, captions and the import work as for any rough cut.
 - `search_transcripts`: where something is said, across every transcribed file or a folder's, without regard to case, accents or endings.
 - `translate_captions`: numbered captions for the agent to translate, in batches; the SRT keeps the original times, or a plan's. Lines too long to read in their time are named.
 - `suggest_broll`: places for other footage in a rough cut or a talk: over jump cuts, where something is named, where one shot stands long.
 - The `resolve-shorts` workflow guide.
-
-## Unreleased
-
-### Added
 - `make_word_captions`: captions that highlight each word as it is spoken, in a color or on a box, as a ProRes 4444 .mov with alpha to lay over the edit. With `plan_id` they follow the rough cut like `export_srt`; with `place` the file takes the timeline's size and fps and lands on a free track. After a pause a word lights up when the voice comes back, not at Whisper's earlier time. Capitals follow Turkish spelling (i → İ). Not yet run in a real Resolve.
-
-## Unreleased
-
-### Added
 - README: a quick start with uv, install buttons for Cursor and VS Code, a table of what works on which Resolve, and pictures.
 
 ### Fixed
+- `mix_audio` with ffmpeg 6: the music fell silent for seconds at a time when ducking was on. CI now also runs the tests with ffmpeg 6.
+- Windows: `resolve_pilot_status` and `setup_bridge` read the installed Resolve's version from `Resolve.exe` (or Windows' list of installed programs). On 21.1.2 and later they no longer send Free users to a bridge that cannot start there; they say what works instead. Free and Studio cannot be told apart from outside there, so the answer covers both. On Linux the version is not read, and the agent is told to ask for it first.
+- `setup_bridge(action="install")` no longer says to start the bridge from the menu where it cannot start, and tool results no longer offer it there (any OS).
 - macOS: ffmpeg from Homebrew or MacPorts is found when the MCP client was opened from the Dock and passes on a PATH without their folders.
 - The hint for a missing transcription engine covers installs made with uv and from PyPI, not only a checkout.
 
