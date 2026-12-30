@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Console channel (macOS): when System Events gets no answer from Resolve (-25204), the server now asks Accessibility directly before it calls the channel unavailable, also where macOS's general permission check says no. If neither way answers, the message gives both reasons and what to do. Reported on macOS 27.3 with permission for single apps ([#11](https://github.com/emircbngl/davinci-resolve-mcp-free/issues/11)); not yet run on that version.
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.

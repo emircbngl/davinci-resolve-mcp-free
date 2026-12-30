@@ -186,6 +186,8 @@ end tell
 _TYPE = _FIND + _OPEN + '''
 on run
 	set state to "NOTFRONT"
+	set failure to ""
+	set failureNumber to 0
 	repeat 4 times
 		try
 			set state to my attempt(__TEXT__)
@@ -194,10 +196,15 @@ on run
 			-- (-1743), will not get better by trying again: say so
 			if msg contains "assistive access" or n is -25211 or n is -1743 then error msg number n
 			set state to "UNSTEADY"
+			set failure to msg
+			set failureNumber to n
 		end try
 		if state starts with "SENT" or state starts with "READY" then exit repeat
 		delay 0.2
 	end repeat
+	-- Resolve busy for a moment is worth another attempt; -25204 to the last one is not
+	-- windows changing, so it is said as what it is.
+	if state is "UNSTEADY" and failureNumber is -25204 then error failure number failureNumber
 	return state
 end run
 
@@ -322,6 +329,11 @@ def _no_permission(error: str) -> bool:
 def _no_automation(error: str) -> bool:
     low = error.lower()
     return any(mark in low for mark in _NO_AUTOMATION)
+
+
+def _cannot_complete(error: str) -> bool:
+    """macOS's kAXErrorCannotComplete: Resolve is busy, or this process may not reach it."""
+    return str(ax.CANNOT_COMPLETE) in error
 
 
 @dataclass
@@ -635,14 +647,46 @@ class _Quiet:
         self.pid: int | None = None
         self.found: tuple | None = None     # (window, input, output)
         self.keys = True                    # Return for one process has been arriving
+        self.reached = False                # Resolve answered, whatever AXIsProcessTrusted says
         self._lost = 0
         self._timeout_set = False
         self._opened_pos: tuple[float, float] | None = None
         self._opened_size: tuple[float, float] | None = None
 
-    def enabled(self) -> bool:
+    def _wanted(self) -> bool:
         return (os.environ.get("RESOLVE_PILOT_CONSOLE", "").strip().lower() != FRONT_VALUE
-                and self.keys and ax.available())
+                and self.keys)
+
+    def enabled(self) -> bool:
+        return self._wanted() and (self.reached or ax.available())
+
+    def reach(self) -> str | None:
+        """Read from Resolve itself, without typing or raising anything: None when it
+        answers, else why not.
+
+        AXIsProcessTrusted is not asked first: it speaks for all apps at once, and a
+        permission for Resolve alone may leave it false (#11; not measured)."""
+        self.reached = False
+        if not self._wanted():
+            return "that way is switched off"
+        pid = _resolve_pid()
+        if not pid:
+            return "Resolve is not running"
+        try:
+            self._limit_wait()
+            if ax.application(pid).get("AXRole") is None:
+                return "no answer about Resolve"
+            self._console()     # open or not: its windows can be read
+        except ax.AXError as e:
+            self.forget()
+            return str(e)
+        self.reached = True
+        return None
+
+    def _limit_wait(self) -> None:
+        if not self._timeout_set:
+            ax.set_timeout(_QUIET_TIMEOUT)
+            self._timeout_set = True
 
     def ready(self) -> bool:
         """The next request can be made without Resolve in front."""
@@ -832,9 +876,7 @@ class _Quiet:
         pid = _resolve_pid()
         if not pid:
             return None
-        if not self._timeout_set:
-            ax.set_timeout(_QUIET_TIMEOUT)
-            self._timeout_set = True
+        self._limit_wait()
         app = ax.application(pid)
         windows = []
         for attribute in ("AXFocusedWindow", "AXWindows"):
@@ -1128,6 +1170,15 @@ def status(refresh: bool = False) -> ConsoleStatus:
     return st
 
 
+def _unanswered(direct: str) -> str:
+    """What to say when System Events got -25204; `direct`: what the direct way said."""
+    return ("Resolve is running, but its windows could not be read: System Events got no answer "
+            f"from it (-25204), and neither did Accessibility called directly ({direct}). Either "
+            "Resolve is busy (starting, importing, rendering): wait, then try again. Or macOS does "
+            "not let this server reach Resolve; reported on macOS 27.3 with permission given for "
+            "single apps only. " + permission_hint("Accessibility"))
+
+
 def _check() -> ConsoleStatus:
     if os.environ.get("RESOLVE_PILOT_CONSOLE", "").strip().lower() in OFF_VALUES:
         return ConsoleStatus(False, False, "Turned off with RESOLVE_PILOT_CONSOLE.")
@@ -1143,6 +1194,15 @@ def _check() -> ConsoleStatus:
                                  + permission_hint("Accessibility"))
         if _no_automation(str(e)) and _quiet.enabled():
             found = "OK" if _resolve_pid() else "NOTRUNNING"
+        elif _cannot_complete(str(e)):
+            # System Events got no answer from Resolve. Accessibility called directly is
+            # another way in, with a permission check of its own: ask it before giving up.
+            if not _resolve_pid():
+                found = "NOTRUNNING"
+            elif (why := _quiet.reach()) is None:
+                found = "OK"
+            else:
+                return ConsoleStatus(False, automatic, _unanswered(why))
         else:
             return ConsoleStatus(False, automatic, f"Resolve's windows could not be read: {e}")
     if found != "OK":
@@ -1217,6 +1277,11 @@ _TYPE_ERRORS = {
                     "Close the Project Manager or the dialog and open Workspace > Console in "
                     "Resolve, then try again; or allow the app that runs this server to control "
                     "System Events in System Settings > Privacy & Security > Automation.",
+    "NOANSWER": "Resolve's Console could not be reached: it is closed, or the Project Manager or "
+                "a dialog is in front of it, and System Events, the other way to reach it, got no "
+                "answer from Resolve (-25204: Resolve is busy, or macOS does not let this server "
+                "reach it that way). Close the Project Manager or the dialog and open "
+                "Workspace > Console in Resolve, then try again.",
 }
 # A line still in the input this long after Return, in this many looks in a row, was not
 # run: the Console empties its input before it runs a line (measured on 21.2.0 Free).
@@ -1253,13 +1318,16 @@ def _press(text: str, own_key: bool = False) -> bool:
         if _no_permission(str(e)):
             raise ConsoleUnavailable("This server may not use other apps' windows. "
                                      + permission_hint("Accessibility")) from None
-        if _no_automation(str(e)) and _quiet.enabled():
+        unanswered = _cannot_complete(str(e))
+        if (unanswered or _no_automation(str(e))) and _quiet.enabled():
             running = _running_resolve()
             _activate(running[0] if running else RESOLVE_BUNDLE_ID)
             park = _hide_window() and _window.server_opened()
             if _quiet.open_window(park=park) and _quiet.type(text) is True:
                 return False
-            raise ConsoleError(_TYPE_ERRORS["NOAUTOMATION"]) from None
+            raise ConsoleError(_TYPE_ERRORS["NOANSWER" if unanswered else "NOAUTOMATION"]) from None
+        if unanswered:
+            raise ConsoleError(_TYPE_ERRORS["NOANSWER"]) from None
         if "timed out" in str(e):
             raise ConsoleError(_TYPE_ERRORS["NOTFRONT"] + " (Resolve did not react for 30 seconds.)") from None
         raise ConsoleError(f"Resolve's Console could not be typed into: {e}") from None

@@ -718,7 +718,7 @@ def resolve_ui(monkeypatch):
     monkeypatch.delenv("RESOLVE_PILOT_CONSOLE", raising=False)
     monkeypatch.setattr(console, "ax", SimpleNamespace(
         available=lambda: True, set_timeout=lambda seconds: None, application=application,
-        Element=El, AXError=ax.AXError))
+        Element=El, AXError=ax.AXError, CANNOT_COMPLETE=ax.CANNOT_COMPLETE))
     monkeypatch.setattr(console, "_resolve_pid", lambda: ui.pid)
     monkeypatch.setattr(console.keys, "press_return", press_return)
     monkeypatch.setattr(console, "_FOCUS_SECONDS", 0.05)
@@ -941,6 +941,76 @@ def test_a_console_out_of_reach_without_system_events_is_said_so(resolve_ui, mon
     with pytest.raises(console.ConsoleError, match="Project Manager.*System Events.*Automation"):
         console._press("return 1")
     assert item.performed == [] and ui.keys == []
+
+
+NO_ANSWER = UIAutomationError(
+    "osascript failed (exit 1): System Events got an error: Resolve got an error: (-25204)")
+
+
+@pytest.fixture
+def unanswered(resolve_ui, monkeypatch):
+    """System Events gets -25204 from Resolve and AXIsProcessTrusted says no, as reported
+    or suspected for macOS 27.3 with permission for single apps (#11). Not measured there."""
+    _a_mac_with_resolve(monkeypatch, probe=NO_ANSWER)
+    monkeypatch.setattr(console, "_quiet", resolve_ui.quiet)
+    monkeypatch.setattr(console.ax, "available", lambda: False)
+    monkeypatch.setattr(console, "permission_hint", lambda kind: f"HINT {kind}")
+    monkeypatch.setattr(console, "_activate", lambda bundle, settle_seconds=1.5: None)
+    monkeypatch.setattr(console, "_frontmost", lambda: OTHER_APP)
+    monkeypatch.setattr(console, "_running_resolve", lambda: (RESOLVE_BUNDLE_ID, 4242))
+    monkeypatch.setattr(console, "_type", lambda text, own_key=False: (_ for _ in ()).throw(NO_ANSWER))
+    return resolve_ui
+
+
+def test_no_answer_to_system_events_leaves_the_direct_way(unanswered):
+    ui = unanswered
+    assert not ui.quiet.enabled()
+    assert console.status(refresh=True).usable
+    assert ui.keys == [] and ui.window.performed == [] and ui.entry.attributes["AXValue"] == ""
+    assert console._press("return 1") is True          # and the request goes that way, too
+    assert ui.keys == [(4242, "return 1")]
+
+
+def test_no_answer_either_way_says_both_and_what_to_do(unanswered):
+    ui = unanswered
+    assert console.status(refresh=True).usable
+    ui.app.fails = ui.entry.fails = ax.CANNOT_COMPLETE
+    st = console.status(refresh=True)
+    assert not st.usable and st.automatic and not ui.quiet.enabled()     # not from an old answer
+    for part in ("System Events got no answer", "error -25204", "busy", "HINT Accessibility"):
+        assert part in st.detail
+    ui.app.fails = ax.NOT_ALLOWED
+    assert "error -25211" in console.status(refresh=True).detail
+
+
+def test_no_answer_from_a_resolve_that_is_gone_or_with_the_direct_way_off(unanswered, monkeypatch):
+    ui = unanswered
+    monkeypatch.setenv("RESOLVE_PILOT_CONSOLE", "front")
+    st = console.status(refresh=True)
+    assert not st.usable and "switched off" in st.detail and ui.looked_up == 0
+    monkeypatch.delenv("RESOLVE_PILOT_CONSOLE")
+    ui.pid = None
+    st = console.status(refresh=True)
+    assert not st.usable and "not running" in st.detail
+
+
+def test_a_closed_console_without_an_answer_to_system_events_is_said_so(unanswered):
+    ui = unanswered
+    ui.app.attributes.update(AXFocusedWindow=ui.main, AXWindows=[ui.main])
+    assert console.status(refresh=True).usable         # reachable; the Console may be opened yet
+    with pytest.raises(console.ConsoleError, match="-25204.*open Workspace > Console"):
+        console._press("return 1")
+    ui.quiet.reached = False                           # and without the direct way
+    with pytest.raises(console.ConsoleError, match="-25204.*open Workspace > Console"):
+        console._press("return 1")
+    assert ui.keys == []
+
+
+def test_the_typing_script_reports_no_answer_only_after_its_last_attempt():
+    script = console._TYPE
+    last = script.index('if state is "UNSTEADY" and failureNumber is -25204 then error failure')
+    assert script.index("repeat 4 times") < script.index("set failureNumber to n") < last
+    assert last < script.index("on attempt(")
 
 
 def test_text_survives_the_way_to_accessibility_and_back():
