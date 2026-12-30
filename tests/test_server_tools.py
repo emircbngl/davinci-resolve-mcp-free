@@ -22,7 +22,8 @@ def test_tool_hints_match_what_the_tools_do():
         assert ann[name]["idempotentHint"] is False, name
         assert ann[name]["readOnlyHint"] is False, name
     for name in ("run_lua", "send_keystroke", "menu_pick", "apply_lut", "remove_clips",
-                 "export_fcpxml", "export_srt", "export_timeline"):
+                 "export_fcpxml", "export_srt", "export_timeline",
+                 "grade_versions", "color_groups", "save_grade"):
         assert ann[name]["destructiveHint"] is True, name
     for name in ("probe_media", "get_plan", "get_resolve_state", "list_lua_snippets", "scan_speech"):
         assert ann[name]["readOnlyHint"] is True, name
@@ -55,6 +56,8 @@ EXPECTED_TOOLS = {
     "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
     "ripple_shift",
     "group_clips", "clip_takes", "mark_in_out", "render_versions", "manage_renders",
+    # colour
+    "grade_versions", "color_groups", "color_nodes", "save_grade",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks

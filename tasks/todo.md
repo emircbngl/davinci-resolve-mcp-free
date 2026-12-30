@@ -986,3 +986,12 @@ the project "resolve-pilot-21" only. Library and preferences backed up first.
 ## Review
 - Only ducking was affected: with `ducking="off"` the music was level before the fix too.
 - Checked at 12, 30 and 61 s, with looped and longer songs, 44.1 and 48 kHz, all three duckings.
+
+# Colour tools: versions, groups, nodes, saving a grade (2026-12-30)
+
+- [x] Four tools with an `action` instead of a dozen: grade_versions, color_groups, color_nodes,
+      save_grade (gallery still, .drx, LUT).
+- [x] Names and nodes are checked on every clip before the first change; results are read back.
+- [x] Mock, tests, color-grade guide, README, NOT_YET entries.
+- [ ] Run live on Free: does a new version start from the grade shown; does ExportStills need the
+      gallery open; does a node switch show in a frame; does an exported LUT go back on.

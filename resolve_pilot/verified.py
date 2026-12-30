@@ -193,6 +193,13 @@ NOT_YET: dict[str, str] = {
     "render_versions": "tested against the mock only; it does what make_format_version and queue_render "
                        "do. To check: StartRendering with a list of jobs, ProRes, and 2160x3840 on Free",
     "manage_renders": "tested against the mock only: DeleteRenderJob, StopRendering, SaveAsNewRenderPreset",
+    "grade_versions": "tested against the mock only, written from Resolve's API documentation; to check: "
+                      "whether a new version starts from the grade shown, and remote versions",
+    "color_groups": "tested against the mock only, written from Resolve's API documentation",
+    "color_nodes": "tested against the mock only, written from Resolve's API documentation; to check: "
+                   "the switch seen in a frame",
+    "save_grade": "tested against the mock only, written from Resolve's API documentation; to check: "
+                  "whether the gallery has to be open for a .drx, and the LUT put back with apply_lut",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "reset_console": "tested against a stand-in for the Console only",

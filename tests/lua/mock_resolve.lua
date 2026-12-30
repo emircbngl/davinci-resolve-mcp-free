@@ -834,6 +834,145 @@ function Item:CopyGrades(targets)
   return true
 end
 
+-- Versions, groups, nodes and the gallery follow Resolve's API documentation, not a
+-- measurement. mock.refuse[method] = true makes that call do nothing and return false.
+mock.refuse = {}
+local function refusable(class, method, fn)
+  class[method] = function(...)
+    if mock.refuse[method] then return false end
+    return fn(...)
+  end
+end
+local function versions(it, kind)
+  it.versions = it.versions or { [0] = { "Version 1" }, [1] = {} }
+  it.version = it.version or { "Version 1", 0 }
+  return it.versions[kind]
+end
+local function position(list, name) for i, n in ipairs(list) do if n == name then return i end end end
+function Item:GetVersionNameList(kind) return { __flags = 1, unpack(versions(self, kind)) } end
+function Item:GetCurrentVersion()
+  versions(self, 0)
+  return { versionName = self.version[1], versionType = self.version[2] }
+end
+refusable(Item, "AddVersion", function(self, name, kind)
+  if position(versions(self, kind), name) then return false end
+  table.insert(versions(self, kind), name)
+  self.version = { name, kind }
+  return true
+end)
+refusable(Item, "LoadVersionByName", function(self, name, kind)
+  if not position(versions(self, kind), name) then return false end
+  self.version = { name, kind }
+  return true
+end)
+refusable(Item, "RenameVersionByName", function(self, old, new, kind)
+  local i = position(versions(self, kind), old)
+  if not i then return false end
+  self.versions[kind][i] = new
+  if self.version[1] == old and self.version[2] == kind then self.version[1] = new end
+  return true
+end)
+refusable(Item, "DeleteVersionByName", function(self, name, kind)
+  local i = position(versions(self, kind), name)
+  if not i or (self.version[1] == name and self.version[2] == kind) then return false end
+  table.remove(self.versions[kind], i)
+  return true
+end)
+
+local Group = {}
+Group.__index = Group
+function Group:GetName() return self.name end
+refusable(Group, "SetName", function(self, name) self.name = name; return true end)
+local function group_list() project.groups = project.groups or { __flags = 1 }; return project.groups end
+function Project:GetColorGroupsList() return group_list() end
+refusable(Project, "AddColorGroup", function(_, name)
+  local g = setmetatable({ name = name }, Group)
+  table.insert(group_list(), g)
+  return g
+end)
+refusable(Project, "DeleteColorGroup", function(_, g)
+  for i, x in ipairs(group_list()) do if x == g then table.remove(group_list(), i); g.gone = true; return true end end
+  return false
+end)
+function Item:GetColorGroup() return self.group and not self.group.gone and self.group or nil end
+refusable(Item, "AssignToColorGroup", function(self, g) self.group = g; return true end)
+refusable(Item, "RemoveFromColorGroup", function(self) self.group = nil; return true end)
+
+-- mock.nodes(item, {{label = "Balance", lut = "", tools = {"Primary"}}, ...}); no SetNodeEnabled getter.
+function mock.nodes(it, nodes) it.nodes = nodes end
+function Item:GetNodeGraph()
+  local nodes = self.nodes or { {} }
+  return { GetNumNodes = function() return #nodes end,
+    GetNodeLabel = function(_, n) return nodes[n].label or "" end,
+    GetLUT = function(_, n) return nodes[n].lut or "" end,
+    GetToolsInNode = function(_, n) return nodes[n].tools end,
+    SetNodeEnabled = function(_, n, on)
+      if mock.refuse.SetNodeEnabled or not nodes[n] or type(on) ~= "boolean" then return false end
+      nodes[n].off = not on
+      return true
+    end }
+end
+
+resolve.EXPORT_LUT_17PTCUBE, resolve.EXPORT_LUT_33PTCUBE = 30, 31
+resolve.EXPORT_LUT_65PTCUBE, resolve.EXPORT_LUT_PANASONICVLUT = 32, 33
+local function write(path, text)
+  local f = io.open(path, "wb")
+  if not f then return false end
+  f:write(text)
+  f:close()
+  return true
+end
+refusable(Item, "ExportLUT", function(self, kind, path)
+  if mock.export_lies then return true end
+  return write(path, "LUT " .. kind .. " of " .. self.name)
+end)
+
+-- The topmost enabled clip under the playhead.
+function Timeline:GetCurrentVideoItem()
+  local at = playhead_frame(self)
+  for t = #self.tracks.video, 1, -1 do
+    for _, it in ipairs(self.tracks.video[t]) do
+      if it.enabled and it.start <= at and it:GetEnd() > at then return it end
+    end
+  end
+end
+local Album = {}
+Album.__index = Album
+function Album:GetStills() return { __flags = 1, unpack(self.stills) } end
+function Album:GetLabel(still) return still.label end
+refusable(Album, "SetLabel", function(_, still, label) still.label = label; return true end)
+refusable(Album, "ExportStills", function(_, stills, folder, prefix, format)
+  if mock.export_lies then return true end
+  for i, still in ipairs(stills) do
+    if not write(folder .. "/" .. prefix .. "_1.1." .. i .. "." .. format, "grade of " .. still.of) then return false end
+  end
+  return true
+end)
+function Album:DeleteStills(stills)
+  for _, gone in ipairs(stills) do
+    for i, s in ipairs(self.stills) do if s == gone then table.remove(self.stills, i) end end
+  end
+  return true
+end
+local function album(name) return setmetatable({ name = name, stills = {} }, Album) end
+mock.albums = { album("Stills 1") }
+mock.album = mock.albums[1]
+local gallery = {
+  GetCurrentStillAlbum = function() return mock.album end,
+  SetCurrentStillAlbum = function(_, a) mock.album = a; return true end,
+  GetGalleryStillAlbums = function() return { __flags = 1, unpack(mock.albums) } end,
+  CreateGalleryStillAlbum = function() mock.albums[#mock.albums + 1] = album("Stills"); return mock.albums[#mock.albums] end,
+  GetAlbumName = function(_, a) return a.name end,
+  SetAlbumName = function(_, a, name) a.name = name; return true end,
+}
+function Project:GetGallery() return gallery end
+refusable(Timeline, "GrabStill", function(self)
+  if resolve.page ~= "color" then return nil end
+  local still = { of = self:GetCurrentVideoItem():GetName(), at = self:GetCurrentTimecode() }
+  table.insert(mock.album.stills, still)
+  return still
+end)
+
 function Timeline:SetName(n) self.name = n; return true end
 function Timeline:DeleteMarkerAtFrame(f)
   if not self.markers[f] then return false end

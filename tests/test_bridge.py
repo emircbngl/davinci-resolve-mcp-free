@@ -178,6 +178,10 @@ _SNIPPET_SAMPLES = {
     "clip_takes": {"index": 0, "action": "add", "source": "/x.mov"},
     "mark_in_out": {"action": "set", "start_seconds": 1},
     "manage_renders": {"action": "clear"},
+    "grade_versions": {"action": "rename", "name": "a", "new_name": "b"},
+    "color_groups": {"action": "assign", "group": "Night"},
+    "color_nodes": {"action": "disable", "nodes": [2]},
+    "save_grade": {"index": 0, "to": "drx", "out_path": "/x"},
     "set_tracks": {"changes": [{"track_type": "video", "index": 1, "name": "A", "locked": True}],
                    "add": [{"track_type": "audio", "sub_type": "stereo"}]},
 }

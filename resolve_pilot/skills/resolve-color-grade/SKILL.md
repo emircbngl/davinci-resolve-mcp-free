@@ -49,7 +49,16 @@ Two shots of the same place that should look alike: `match_color(path, reference
    Then: right-click the clip → Apply Grade → All Clips In Same Track (or save a still and apply it)
    ```
 4. `open_page(page="color")` brings the user to the Color page.
-5. If the look should be reusable, have the user export a LUT (right-click the clip → Generate LUT) and apply it with mode 1.
+5. If the look should be reusable, `save_grade(index=0, to="lut")` writes a LUT to apply with mode 1 (by hand: right-click the clip → Generate LUT).
+
+## Trying looks, scenes and handing a grade on
+
+- **Two looks to compare**: `grade_versions(action="add", name="warm")`, check that `current` is `warm`, then `grade_clips(...)` or `apply_lut(...)`, then `timeline_frames`. `grade_versions(action="load", name="Version 1")` goes back.
+- **One scene, one look**: `color_groups(action="assign", group="Night", indices=[3, 4, 7])`. The user then grades once on the Color page with the node editor set to Group Post-Clip, and every clip of the group follows.
+- **With and without a node**: `color_nodes(action="list")`, then `color_nodes(action="disable", label="Look")`, and `enable` afterwards. Resolve cannot say whether a node is on: look with `timeline_frames`.
+- **Keep or reuse a grade**: `save_grade(index=0, to="still", album="Looks", label="warm")` for the gallery, `to="drx"` for the whole grade as a file (mode 2 puts it back), `to="lut"` for its colour only: windows, keys, blur and grain do not fit in a LUT.
+
+These four have been tested against a mock of Resolve only: check the first result in Resolve.
 
 ## Quality conventions
 
@@ -61,4 +70,4 @@ Two shots of the same place that should look alike: `match_color(path, reference
 
 - `applied: 0` → the track is empty or the number is wrong; check `get_resolve_state(include_clips=true, track_index=N)`.
 - LUT paths must be absolute and readable by Resolve on the same machine.
-- `.drx` import works in Free; `.drx` export may be restricted — test before promising.
+- `.drx` import works in Free; `.drx` export (`save_grade(to="drx")`) has not been run there — test before promising.
