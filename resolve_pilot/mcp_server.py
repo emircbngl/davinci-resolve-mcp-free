@@ -3508,6 +3508,134 @@ def grade_clips(
     return out
 
 
+ClipIndices = Annotated[list[Annotated[int, Field(ge=0)]] | None, Field(min_length=1, description=(
+    "0-based clip indices; omit for every clip on the track."))]
+
+
+@tool(DESTRUCTIVE, title="Grade versions")
+def grade_versions(
+    action: Literal["list", "add", "load", "rename", "delete"] = "list",
+    name: Annotated[str | None, Field(description="The version, e.g. 'warm'.")] = None,
+    new_name: Annotated[str | None, Field(description="rename only.")] = None,
+    kind: Annotated[Literal["local", "remote"], Field(description=(
+        "local: the clip's own. remote: shared by every clip of the same source."))] = "local",
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Keep several grades on a clip and switch between them. `delete` cannot be undone:
+    confirm with the user first.
+
+    To try a look without losing the grade: add a version (`current` says which one each clip
+    shows then), grade_clips or apply_lut, look with timeline_frames, load another version to
+    go back. Names are checked on every clip before anything changes, and the version a clip
+    is showing is not deleted. Version 1 is Resolve's name for the first one.
+    """
+    return control.perform(lua_lib.snippet_grade_versions(action, name, new_name, kind, track, indices),
+                           None, channel)
+
+
+@tool(DESTRUCTIVE, title="Colour groups")
+def color_groups(
+    action: Annotated[Literal["list", "assign", "unassign", "rename", "delete"], Field(description=(
+        "assign makes the group if there is none by that name."))] = "list",
+    group: Annotated[str | None, Field(description="Exact name; not for list and unassign.")] = None,
+    new_name: Annotated[str | None, Field(description="rename only.")] = None,
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Colour groups: clips of one scene or camera that share a pre-clip and post-clip grade.
+    `delete` takes the group's shared grade with it: confirm with the user first.
+
+    A clip is in one group at most: `was` names the one it left. The shared grade itself is
+    made by the user on the Color page (node editor set to Group Pre-Clip or Post-Clip).
+    """
+    return control.perform(lua_lib.snippet_color_groups(action, group, new_name, track, indices),
+                           None, channel)
+
+
+@tool(EDIT_RESOLVE, title="Colour nodes")
+def color_nodes(
+    action: Literal["list", "enable", "disable"] = "list",
+    nodes: Annotated[list[Annotated[int, Field(ge=1)]] | None, Field(description="Node numbers, from 1.")] = None,
+    label: Annotated[str | None, Field(description=(
+        "Instead of nodes: every node with this label, whatever its number on each clip."))] = None,
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List the colour nodes of clips (label, tools, LUT), or switch nodes on and off, e.g. to
+    compare with and without a look. Resolve cannot read a node's switch back: check with
+    timeline_frames.
+
+    A node missing on one clip changes nothing on any.
+    """
+    return control.perform(lua_lib.snippet_color_nodes(action, nodes, label, track, indices), None, channel)
+
+
+@tool(DESTRUCTIVE, title="Save a clip's grade")
+def save_grade(
+    index: Annotated[int, Field(ge=0, description="0-based clip index on the track.")],
+    to: Annotated[Literal["still", "drx", "lut"], Field(description=(
+        "still: in Resolve's gallery. drx: the whole grade as a file. lut: its colour as a LUT file."))] = "still",
+    track: Annotated[int, Field(ge=1)] = 1,
+    out_path: Annotated[str | None, Field(description=(
+        "drx / lut: the file; defaults to resolve-pilot's exports folder."))] = None,
+    lut_format: Annotated[Literal[tuple(lua_lib.LUT_TYPES)], Field(description=(  # type: ignore[valid-type]
+        "Cube size, or Panasonic vlt."))] = "cube33",
+    album: Annotated[str | None, Field(description="still: album, made if missing; default the current one.")] = None,
+    label: Annotated[str | None, Field(description="still: its label.")] = None,
+    overwrite: Overwrite = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Save one clip's grade: a still in the gallery, a .drx file, or a LUT for other clips,
+    projects and programs.
+
+    A LUT holds colour only: windows, keys, blur, grain and keyframes are lost, so use drx to
+    keep the grade whole. Put a LUT on clips with apply_lut, a .drx with
+    run_lua(snippet='grade_from_drx'). A still or .drx is taken at the clip's middle on the
+    Color page, so nothing may cover the clip there; page and playhead are put back.
+    """
+    if to == "still":
+        if out_path:
+            raise ValueError("A still goes to the gallery; out_path is for to='drx' or 'lut'.")
+        return control.perform(
+            lua_lib.snippet_save_grade(index, track, to, None, lut_format, album, label), None, channel)
+    suffix = ".drx" if to == "drx" else ".vlt" if lut_format == "vlt" else ".cube"
+    target = None
+    if out_path:
+        target = Path(out_path).expanduser().absolute()
+        if target.suffix.lower() != suffix:
+            target = target.with_name(target.name + suffix)
+        if target.exists() and not overwrite:
+            raise ValueError(f"{target} already exists. Pass overwrite=true to replace it, or another out_path.")
+    # Resolve writes into a folder of ours and names a .drx itself; the file is moved from there.
+    folder = Path(tempfile.mkdtemp(prefix="grade-", dir=state_dir("exports")))
+    keep = False
+    try:
+        out = control.perform(
+            lua_lib.snippet_save_grade(index, track, to, str(folder if to == "drx" else folder / f"grade{suffix}"),
+                                       lut_format, album, label), None, channel)
+        if out.get("channel") == "manual":
+            keep, out["written_to"] = True, str(folder)
+            return out
+        made = [f for f in sorted(folder.iterdir()) if f.suffix.lower() == suffix and f.stat().st_size]
+        if not out.get("ok"):
+            return out
+        if not made:
+            return {**out, "ok": False, "error": f"Resolve reported success, but wrote no {suffix} file."}
+        if target:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target = _default_output(None, f"{out.get('name') or 'clip'} grade", suffix)
+        shutil.move(str(made[0]), str(target))
+        return {**out, "path": str(target), "size_bytes": target.stat().st_size}
+    finally:
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 @tool(EDIT_RESOLVE, title="Make a format version (9:16, 1:1, 4:5)")
 def make_format_version(
     aspect: Annotated[Literal[tuple(lua_lib.ASPECTS)], Field(description=(  # type: ignore[valid-type]
@@ -3872,6 +4000,10 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "inspect_fusion": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
     "grade_clips": _LUA_ONLY,
+    "grade_versions": _LUA_ONLY,
+    "color_groups": _LUA_ONLY,
+    "color_nodes": _LUA_ONLY,
+    "save_grade": _LUA_ONLY,
     "make_format_version": _LUA_ONLY,
     "manage_timelines": _LUA_ONLY,
     "edit_markers": _LUA_ONLY,

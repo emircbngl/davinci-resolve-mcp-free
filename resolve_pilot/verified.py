@@ -181,6 +181,13 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "grade_versions": "tested against the mock only, written from Resolve's API documentation; to check: "
+                      "whether a new version starts from the grade shown, and remote versions",
+    "color_groups": "tested against the mock only, written from Resolve's API documentation",
+    "color_nodes": "tested against the mock only, written from Resolve's API documentation; to check: "
+                   "the switch seen in a frame",
+    "save_grade": "tested against the mock only, written from Resolve's API documentation; to check: "
+                  "whether the gallery has to be open for a .drx, and the LUT put back with apply_lut",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "

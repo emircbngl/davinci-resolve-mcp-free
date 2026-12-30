@@ -172,6 +172,10 @@ _SNIPPET_SAMPLES = {
     "set_transition": {"index": 0, "name": "Push"},
     "clip_effects": {"action": "add", "effect": "Gaussian Blur"},
     "move_clips": {"indices": [0], "start_seconds": 4, "to_track": 2},
+    "grade_versions": {"action": "rename", "name": "a", "new_name": "b"},
+    "color_groups": {"action": "assign", "group": "Night"},
+    "color_nodes": {"action": "disable", "nodes": [2]},
+    "save_grade": {"index": 0, "to": "drx", "out_path": "/x"},
     "set_tracks": {"changes": [{"track_type": "video", "index": 1, "name": "A", "locked": True}],
                    "add": [{"track_type": "audio", "sub_type": "stereo"}]},
 }
