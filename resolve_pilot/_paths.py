@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 from pathlib import Path
 
 
@@ -62,3 +63,21 @@ def state_dir(name: str) -> Path:
     p = home() / name
     p.mkdir(parents=True, exist_ok=True)
     return ascii_on_windows(p)
+
+
+# Where Homebrew (Apple Silicon, Intel) and MacPorts put ffmpeg.
+_MAC_TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
+
+
+def find_mac_tools() -> None:
+    """Put the package managers' folders on PATH when ffmpeg is not found without them.
+
+    An app opened from the Dock hands its MCP servers launchd's short PATH, not the
+    shell's, so an ffmpeg from Homebrew would look missing. The folders go last: whatever
+    PATH already finds stays the one used.
+    """
+    if platform.system() != "Darwin" or (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        return
+    path = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    path += [d for d in _MAC_TOOL_DIRS if d not in path and os.path.isdir(d)]
+    os.environ["PATH"] = os.pathsep.join(path)
