@@ -259,6 +259,12 @@ class QuietSide:
     def arrived(self, did: bool) -> None:
         self.arrivals.append(did)
 
+    def forget(self) -> None:
+        self.found = False
+
+    def trust_keys(self) -> None:
+        self.arrivals.clear()
+
 
 class FakeTimer:
     """threading.Timer that only goes off when the test says the time has passed."""
@@ -1493,3 +1499,55 @@ def test_a_closed_console_is_opened_through_resolves_spanish_menus(resolve_ui, m
     assert ui.quiet.open_window() is True
     assert item.performed == ["AXPress"]
     assert ui.quiet.type("return 1") is True
+
+
+# ── reset_console ────────────────────────────────────────────────────────────
+
+def test_a_reset_reopens_the_console_and_asks_lua(con):
+    out = mcp_server.reset_console()
+    assert out["ok"] and out["channel"] == "console"
+    assert con.closed == 1 and con.open and console._front._owed == OTHER_APP   # back after the hold
+    assert mcp_server.run_lua(code="return 6 * 7")["result"] == 42
+
+
+def test_a_reset_in_the_background_leaves_the_front_alone(con):
+    con.background = True
+    assert mcp_server.reset_console()["ok"]
+    assert con.closed == 1 and con.open and con.front == OTHER_APP
+    assert RESOLVE_BUNDLE_ID not in con.activated
+
+
+def test_a_console_the_background_way_does_not_see_is_closed_from_the_front(con, monkeypatch):
+    con.background = True
+    monkeypatch.setattr(con.quiet, "state", lambda: console._WindowState(False))   # hidden, not closed
+    assert mcp_server.reset_console()["ok"]
+    assert con.closed == 1 and RESOLVE_BUNDLE_ID in con.activated
+
+
+def test_a_console_that_does_not_close_is_not_called_reset(con, monkeypatch):
+    monkeypatch.setattr(console, "_close_window", lambda: False)
+    with pytest.raises(console.ConsoleError, match="could not be closed"):
+        mcp_server.reset_console()
+    assert con.typed == [] and not console._lock.locked()
+
+
+def test_a_new_console_without_lua_says_so(con, monkeypatch):
+    con.answers = False
+    with pytest.raises(console.ConsoleError, match="Lua does not answer.*click Lua"):
+        console.reset(timeout=0.3)
+    assert not console._lock.locked()
+
+
+def test_a_reset_needs_a_console_it_may_use(monkeypatch):
+    _a_mac_with_resolve(monkeypatch, probe="NOTRUNNING")
+    with pytest.raises(console.ConsoleUnavailable, match="not running"):
+        console.reset()
+
+
+def test_a_reset_tries_return_for_one_process_again():
+    quiet = console._Quiet()
+    quiet.arrived(False)
+    quiet.arrived(False)
+    assert quiet.keys is False
+    quiet.trust_keys()
+    assert quiet.keys is True and quiet._lost == 0

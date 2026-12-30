@@ -183,6 +183,7 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 NOT_YET: dict[str, str] = {
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
+    "reset_console": "tested against a stand-in for the Console only",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
                        "(Studio-only); scene cut detection was not opened (-1743)",
 }

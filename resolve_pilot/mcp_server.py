@@ -91,7 +91,7 @@ it once per session; setup_bridge installs it into Workspace > Scripts.
 action's Lua into Resolve's own Console window and reads the answer: live control as with the \
 bridge, with Resolve left in the background (it comes to the front only when its Console \
 cannot be reached otherwise, e.g. a dialog is open). Needs Accessibility permission; \
-resolve_pilot_status says which app to allow.
+resolve_pilot_status says which app to allow. reset_console reopens a Console that no longer answers.
 - manual: nothing live. Resolve actions return `lua_code` + `instructions`; relay them to the \
 user verbatim and ask them to paste it into Workspace > Console. For hands-free control \
 setup_bridge(action='start') starts Resolve and the bridge as far as the machine allows and \
@@ -882,6 +882,20 @@ def _start_console(out: dict[str, Any], deadline: float) -> dict[str, Any]:
         time.sleep(2.0)
     out["left_for_user"] = [f"Resolve's Console did not answer: {error}"]
     return out
+
+
+@tool(EDIT_RESOLVE, title="Reset Resolve's Console")
+def reset_console() -> dict[str, Any]:
+    """Close Resolve's Console window, open it again and check that Lua answers (macOS).
+
+    For the console channel, when requests keep failing or timing out although Resolve is not
+    busy: check get_resolve_state first, code that is still running is not stopped by this. The
+    project is not touched; a line the user typed into the Console and did not run is lost, and
+    so is its output. Resolve may come to the front for a moment.
+    """
+    reply = console.reset()
+    return {"ok": reply.ok and reply.result == 1, "channel": "console",
+            "answered_in_seconds": reply.elapsed_seconds}
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -3922,6 +3936,7 @@ _LUA_ONLY = ["bridge", "console", "manual"]  # no Studio Python path
 # Tools with a `channel` parameter default to _LIVE; tools without one need no Resolve.
 _TOOL_CHANNELS: dict[str, list[str]] = {
     "run_lua": ["bridge", "console"],
+    "reset_console": ["console"],
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
@@ -3945,7 +3960,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "menu_pick": ["macos_ui"],
     "open_ai_feature": ["macos_ui"],
 }
-_MACOS_ONLY = {"screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
+_MACOS_ONLY = {"reset_console", "screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
 
 _CHANNEL_NOTES = {
     "studio": "Resolve Studio's Python scripting API: direct control. Studio only.",

@@ -246,7 +246,7 @@ After connecting, ask your agent things like:
 
 | Group | Tools |
 |---|---|
-| Session | `resolve_pilot_status` · `get_workflow_guide` · `setup_bridge` (install, or `start`: Resolve and the bridge up as far as the machine allows) · `manage_projects` (list / open / create) |
+| Session | `resolve_pilot_status` · `get_workflow_guide` · `setup_bridge` (install, or `start`: Resolve and the bridge up as far as the machine allows) · `reset_console` (macOS: reopens a Console that no longer answers) · `manage_projects` (list / open / create) |
 | Analyze | `scan_folder` (a shoot's files in recording order, transcribed in the background) · `probe_media` · `detect_scenes` · `detect_beats` · `transcribe_audio` (cached, background jobs, word timings) · `scan_speech` (pauses, fillers, repeats, retakes to cut) · `analyze_quality` (silence, black, freeze, loud/quiet) |
 | See | `grab_frames` · `scene_frames` · `read_video` (speech + frames) · `screenshot_resolve` (macOS) · `timeline_frames` (the edit as Resolve renders it, any OS) · `thumbnail_candidates` (each scene's sharpest, best-exposed frame) — images the agent looks at; `keep_files=true` keeps the images and returns their paths |
 | Plan | `plan_from_transcript` (cuts placed in the real pauses between words; `drop_words`, `max_pause_seconds`; `append_to` cuts several files into one plan) · `plan_from_scenes` · `create_plan` · `get_plan` · `edit_plan` |
@@ -351,6 +351,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 |---|---|---|---|
 | `resolve_pilot_status` | bridge heartbeat, Resolve's process | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | channel switches from manual to bridge; 20.3.2 from the Mac App Store found as such<br>21.2.0: channel is console |
 | `setup_bridge` | Resolve's Scripts folder | ✅ 20.3 Free, macOS (bridge)<br>✅ 21.2.0 Free, macOS (Console window) | install into Workspace › Scripts, status; start with the bridge already running and from a closed Resolve (the menu click: tests only); on 20.3.2 from the Mac App Store, start hands back the Console's dofile line, and that line starts the bridge<br>21.2.0: start with Resolve open: the Console answers, no bridge |
+| `reset_console` | Console window | not yet | tested against a stand-in for the Console only |
 | `export_fcpxml` | a file you import | ✅ 20.3 Free, macOS (file import) | imported with import_timeline: clips, dissolves, the music bed on its own audio track; a 198-clip cut of 10 phone clips frame for frame, turned sources arriving turned and zoomed to fit |
 | `export_srt` | a file you import | ✅ 20.3 Free, macOS (file import) | non-ASCII captions |
 | `inspect_fusion` | bridge · Console window · paste Lua | ✅ 21.2.2 Free, macOS (Console window) | a lower third template (its group first, then what is inside), a title of add_title, a clip with a zoom of animate_clip |

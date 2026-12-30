@@ -32,6 +32,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from resolve_pilot import __version__, resolve_app
@@ -920,6 +921,10 @@ class _Quiet:
         except ax.AXError:
             return False
 
+    def trust_keys(self) -> None:
+        """A new Console: Return for one process gets another chance."""
+        self.keys, self._lost = True, 0
+
     def arrived(self, did: bool) -> None:
         """Whether the Return this sent ran the line. Twice in a row not: keys for one
         process do not reach Resolve here, and the requests go the other way from now on."""
@@ -1356,14 +1361,9 @@ def _ask(rid: str, code: str, timeout: float) -> str:
     return "".join(texts)
 
 
-def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
-    """Run ``code`` inside Resolve through its Console window; same result as the bridge's
-    ``exec_lua``. Raises ConsoleUnavailable when this machine cannot do it and ConsoleError
-    when the Console could not be driven or did not answer."""
-    st = status()
-    if not st.usable:
-        raise ConsoleUnavailable(st.detail)
-    start = time.monotonic()
+@contextmanager
+def _typist(timeout: float):
+    """The Console for one caller, and the front and the window handled around it."""
     if not _lock.acquire(timeout=timeout):
         raise BridgeBusy("Another request from this session is still running; retry shortly.")
     continuing = _front.begin()   # takes over what the request before this one still owes
@@ -1373,8 +1373,7 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
             # One typist at a time, also across resolve-pilot sessions on this machine.
             with file_lock(bridge_dir() / "console.lock", timeout):
                 _window.before_touch()
-                rid = uuid.uuid4().hex[:12]
-                text = _ask(rid, code, timeout)
+                yield
         except LockTimeout:
             raise BridgeBusy(
                 "Another resolve-pilot session is typing into the Console right now; retry shortly."
@@ -1385,6 +1384,58 @@ def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
             _window.end(front_holding=holding)
         finally:
             _lock.release()
+
+
+def _close_console() -> bool:
+    """Close the Console, with Resolve left where it is when it can be reached that way.
+    True when there is none open any more."""
+    seen = _quiet.state()
+    if seen is not None and seen.open and _quiet.close_window():
+        after = _quiet.state()
+        if after is not None and not after.open:
+            return True
+    # Not reachable in the background is not the same as closed: look with Resolve in front.
+    _front.forward()
+    running = _running_resolve()
+    _activate(running[0] if running else RESOLVE_BUNDLE_ID)
+    return _close_window()
+
+
+def reset(timeout: float = 30.0) -> BridgeResult:
+    """Close Resolve's Console, forget what was known about it, and have Lua answer in a new
+    one. Raises like ``exec_lua``. What the user typed there and did not run is lost."""
+    global _status_cache
+    st = status(refresh=True)
+    if not st.usable:
+        raise ConsoleUnavailable(st.detail)
+    with _typist(timeout):
+        closed = _close_console()
+        _quiet.forget()
+        _quiet.trust_keys()
+    _status_cache = None
+    if not closed:
+        raise ConsoleError("Resolve's Console could not be closed, so it was not reset. Resolve is busy "
+                           "(a long import or render), or a dialog is open. " + MODAL_HINT)
+    try:
+        return exec_lua("return 1", timeout)
+    except ConsoleUnavailable:
+        raise
+    except ConsoleError as e:
+        raise ConsoleError(f"The Console was closed and opened again, but Lua does not answer in it: {e} "
+                           "If its buttons at the top show Py3, click Lua.") from None
+
+
+def exec_lua(code: str, timeout: float = 30.0) -> BridgeResult:
+    """Run ``code`` inside Resolve through its Console window; same result as the bridge's
+    ``exec_lua``. Raises ConsoleUnavailable when this machine cannot do it and ConsoleError
+    when the Console could not be driven or did not answer."""
+    st = status()
+    if not st.usable:
+        raise ConsoleUnavailable(st.detail)
+    start = time.monotonic()
+    with _typist(timeout):
+        rid = uuid.uuid4().hex[:12]
+        text = _ask(rid, code, timeout)
     try:
         payload = json.loads(text)
     except ValueError:
