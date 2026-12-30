@@ -292,6 +292,58 @@ local function fusion_target(track, index, comp_index, want_tool, prefer)
 end
 """
 
+# survey(skip): where every clip on the timeline is, by id, without those in `skip`, and how many
+# transitions there are; moved_since(before, after): the names of those that moved or are gone.
+_SURVEY = """\
+local function survey(skip)
+  local places, transitions = {}, 0
+  for _, k in ipairs({"video", "audio", "subtitle"}) do
+    for t = 1, timeline:GetTrackCount(k) do
+      local clips, passes = clip_items(timeline, k, t)
+      transitions = transitions + passes
+      for _, it in ipairs(clips) do
+        local id = it:GetUniqueId()
+        if not skip[id] then places[id] = {it:GetName(), it:GetStart(), it:GetEnd(), k .. t} end
+      end
+    end
+  end
+  return places, transitions
+end
+local function moved_since(before, after)
+  local names = {}
+  for id, was in pairs(before) do
+    local is = after[id]
+    if not is or is[2] ~= was[2] or is[3] ~= was[3] or is[4] ~= was[4] then names[#names + 1] = was[1] end
+  end
+  return #names > 0 and names or nil
+end
+"""
+
+# set_format(fmt, codec): choose the render format; nil, or a result that says what there is.
+_SET_FORMAT = """\
+local function set_format(fmt, codec)
+  local function known(list)
+    local names = {}
+    for name, v in pairs(list or {}) do if name ~= "__flags" then names[#names + 1] = v end end
+    table.sort(names)
+    return names
+  end
+  -- accept the extension ("mp4") or Resolve's name ("MP4", "QuickTime")
+  local formats, ext, code = project:GetRenderFormats() or {}, nil, nil
+  for name, e in pairs(formats) do
+    if name ~= "__flags" and (e:lower() == fmt:lower() or name:lower() == fmt:lower()) then ext = e end
+  end
+  if not ext then return {ok = false, error = "Unknown render format: " .. fmt, available_formats = known(formats)} end
+  local codecs = project:GetRenderCodecs(ext) or {}
+  for name, c in pairs(codecs) do
+    if name ~= "__flags" and (c:lower() == codec:lower() or name:lower() == codec:lower()) then code = c end
+  end
+  if not (code and project:SetCurrentRenderFormatAndCodec(ext, code)) then
+    return {ok = false, error = "Codec " .. codec .. " is not available for " .. ext, available_codecs = known(codecs)}
+  end
+end
+"""
+
 # Timeline fps as a number. Timeline:GetSetting returns "" when the timeline
 # follows the project settings, hence the fallback chain.
 _TIMELINE_FPS = (
@@ -1181,6 +1233,69 @@ def snippet_move_clips(indices: list[int], track: int = 1, track_type: str = "vi
                    _CLIP_ITEMS)
 
 
+@_snippet
+def snippet_mark_in_out(action: str = "get", start_seconds: float | None = None,
+                        end_seconds: float | None = None, kind: str = "all") -> str:
+    """Read, set or clear the timeline's in and out marks. A side left out keeps its mark, or
+    the timeline's own start / end."""
+    action = _pick(action, ("get", "set", "clear"), "action")
+    kind = _pick(kind, ("all", "video", "audio"), "kind")
+    if action == "set" and start_seconds is None and end_seconds is None:
+        raise ValueError("set needs start_seconds, end_seconds or both")
+    for name, v in (("start_seconds", start_seconds), ("end_seconds", end_seconds)):
+        if v is not None and not (math.isfinite(v) and v >= 0):
+            raise ValueError(f"{name} must be 0 or higher")
+    if start_seconds is not None and end_seconds is not None and end_seconds <= start_seconds:
+        raise ValueError("end_seconds must come after start_seconds")
+    args = {"action": action, "kind": kind, "from": None if start_seconds is None else float(start_seconds),
+            "to": None if end_seconds is None else float(end_seconds)}
+    return _script("mark_in_out", args, "-- resolve-pilot: mark_in_out\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS)
+
+
+@_snippet
+def snippet_clip_takes(index: int, track: int = 1, action: str = "list", source: str | None = None,
+                       media_pool_id: str | None = None, in_seconds: float = 0.0,
+                       out_seconds: float | None = None, take: int | None = None) -> str:
+    """Alternative takes of a clip: list, add (from a file or media pool item), select or delete
+    one by its 1-based number, or finalize (keep the selected one, drop the others)."""
+    action = _pick(action, ("list", "add", "select", "delete", "finalize"), "action")
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    if action == "add" and bool(source) == bool(media_pool_id):
+        raise ValueError("add needs exactly one of source or media_pool_id")
+    if action in ("select", "delete") and (take is None or int(take) < 1):
+        raise ValueError(f"{action} needs take (1 or higher, see action='list')")
+    if not (math.isfinite(in_seconds) and in_seconds >= 0) or (
+            out_seconds is not None and not (math.isfinite(out_seconds) and out_seconds > in_seconds)):
+        raise ValueError("the source range needs 0 <= in_seconds < out_seconds")
+    args = {"action": action, "track": int(track), "index": int(index), "media_pool_id": media_pool_id,
+            "path": os.path.expanduser(source) if source else None, "from": float(in_seconds),
+            "to": None if out_seconds is None else float(out_seconds), "take": None if take is None else int(take)}
+    return _script("clip_takes", args, "-- resolve-pilot: clip_takes\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS,
+                   _CLIP_ITEMS, _SURVEY, _media_pool_fns())
+
+
+_CLIP_REF = re.compile(r"([VA])([1-9]\d*):(\d+)", re.I)
+
+
+@_snippet
+def snippet_group_clips(action: str, clips: list[str], name: str | None = None, linked: bool = True) -> str:
+    """Link clips, unlink them, or make one compound clip of them. clips: track and 0-based
+    index, e.g. ["V1:0", "A1:0"]."""
+    action = _pick(action, ("link", "unlink", "compound"), "action")
+    rows = []
+    for ref in clips:
+        m = _CLIP_REF.fullmatch(str(ref).strip())
+        if not m:
+            raise ValueError(f"{ref!r} is not a clip: write track and 0-based index, e.g. 'V1:0' or 'A2:3'")
+        rows.append({"letter": m[1].upper(), "track": int(m[2]), "index": int(m[3])})
+    if not rows:
+        raise ValueError("clips is empty")
+    args = dict(action=action, clips=rows, name=(name or "").strip() or "Compound Clip", linked=bool(linked))
+    return _script("group_clips", args, "-- resolve-pilot: group_clips\n", _TIMELINE_PREAMBLE, _TIMELINE_FPS,
+                   _CLIP_ITEMS, _SURVEY)
+
+
 def snippet_overlay_target(start_seconds: float, duration_seconds: float, track: int | None = None) -> str:
     """Where make_overlay's file goes: the current timeline's size and fps, and a video track
     above V1 that is free over [start, start + duration) (the given one, checked)."""
@@ -1376,6 +1491,47 @@ return {{ok = true, timeline = timeline:GetName(), track = {int(track)}, cdl = c
 """
 
 
+# make_version(src, name, w, h, behavior): a copy of a timeline at another frame size, made current.
+_MAKE_VERSION = """\
+local function make_version(src, name, w, h, behavior)
+  for i = 1, project:GetTimelineCount() do
+    if project:GetTimelineByIndex(i):GetName() == name then
+      return {ok = false, error = "A timeline named '" .. name .. "' already exists; pass another name."}
+    end
+  end
+  local v = src:DuplicateTimeline(name)
+  if not v then return {ok = false, error = "Resolve could not duplicate the timeline."} end
+  project:SetCurrentTimeline(v) -- DuplicateTimeline usually does this already; be explicit
+  local set = {
+    custom = v:SetSetting("useCustomSettings", "1"),
+    width = v:SetSetting("timelineResolutionWidth", tostring(w)),
+    height = v:SetSetting("timelineResolutionHeight", tostring(h)),
+    behavior = v:SetSetting("timelineInputResMismatchBehavior", behavior),
+  }
+  local got = {width = tonumber(v:GetSetting("timelineResolutionWidth")),
+    height = tonumber(v:GetSetting("timelineResolutionHeight")),
+    behavior = v:GetSetting("timelineInputResMismatchBehavior")}
+  -- graphics laid out for the old frame (titles, compounds, generators) get cropped too
+  local check = {}
+  local start = v:GetStartFrame()
+  local fps = tonumber(v:GetSetting("timelineFrameRate")) or tonumber(project:GetSetting("timelineFrameRate")) or 24
+  for t = 1, v:GetTrackCount("video") do
+    for _, it in ipairs(v:GetItemListInTrack("video", t) or {}) do
+      local m = it:GetMediaPoolItem()
+      local kind = m and m:GetClipProperty("Type")
+      if not m or kind == "Compound" or kind == "Generator" or kind == "Fusion Title" then
+        if m or (it:GetProperty() or {}).Opacity ~= nil then
+          check[#check + 1] = {track = t, name = it:GetName(), start_seconds = (it:GetStart() - start) / fps}
+        end
+      end
+    end
+  end
+  return {ok = got.width == w and got.height == h, timeline = v:GetName(), source = src:GetName(),
+    current = project:GetCurrentTimeline():GetName(), requested = {width = w, height = h, behavior = behavior},
+    actual = got, setters = set, recheck_graphics = check}
+end
+"""
+
 ASPECTS = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 
 
@@ -1390,44 +1546,8 @@ def snippet_make_format_version(aspect: str = "9:16", name: str | None = None, f
             raise ValueError("give both width and height, 16..16384")
         w, h = int(width), int(height)
     return f"""-- resolve-pilot: make_format_version
-{_TIMELINE_PREAMBLE}local aspect, name, w, h, behavior = {to_lua(aspect)}, {to_lua(name)}, {w}, {h}, {to_lua("scaleToCrop" if fill else "scaleToFit")}
-local src = timeline
-name = name or (src:GetName() .. " " .. aspect:gsub(":", "x"))
-for i = 1, project:GetTimelineCount() do
-  if project:GetTimelineByIndex(i):GetName() == name then
-    return {{ok = false, error = "A timeline named '" .. name .. "' already exists; pass another name."}}
-  end
-end
-local v = src:DuplicateTimeline(name)
-if not v then return {{ok = false, error = "Resolve could not duplicate the timeline."}} end
-project:SetCurrentTimeline(v) -- DuplicateTimeline usually does this already; be explicit
-local set = {{
-  custom = v:SetSetting("useCustomSettings", "1"),
-  width = v:SetSetting("timelineResolutionWidth", tostring(w)),
-  height = v:SetSetting("timelineResolutionHeight", tostring(h)),
-  behavior = v:SetSetting("timelineInputResMismatchBehavior", behavior),
-}}
-local got = {{width = tonumber(v:GetSetting("timelineResolutionWidth")),
-  height = tonumber(v:GetSetting("timelineResolutionHeight")),
-  behavior = v:GetSetting("timelineInputResMismatchBehavior")}}
--- graphics laid out for the old frame (titles, compounds, generators) get cropped too
-local check = {{}}
-local start = v:GetStartFrame()
-local fps = tonumber(v:GetSetting("timelineFrameRate")) or tonumber(project:GetSetting("timelineFrameRate")) or 24
-for t = 1, v:GetTrackCount("video") do
-  for _, it in ipairs(v:GetItemListInTrack("video", t) or {{}}) do
-    local m = it:GetMediaPoolItem()
-    local kind = m and m:GetClipProperty("Type")
-    if not m or kind == "Compound" or kind == "Generator" or kind == "Fusion Title" then
-      if m or (it:GetProperty() or {{}}).Opacity ~= nil then
-        check[#check + 1] = {{track = t, name = it:GetName(), start_seconds = (it:GetStart() - start) / fps}}
-      end
-    end
-  end
-end
-return {{ok = got.width == w and got.height == h, timeline = v:GetName(), source = src:GetName(),
-  current = project:GetCurrentTimeline():GetName(), requested = {{width = w, height = h, behavior = behavior}},
-  actual = got, setters = set, recheck_graphics = check}}
+{_TIMELINE_PREAMBLE}{_MAKE_VERSION}local name = {to_lua(name)} or (timeline:GetName() .. " " .. {to_lua(aspect.replace(":", "x"))})
+return make_version(timeline, name, {w}, {h}, {to_lua("scaleToCrop" if fill else "scaleToFit")})
 """
 
 
@@ -2456,7 +2576,7 @@ def snippet_render_current_timeline(
             raise ValueError("the render range needs 0 <= start_seconds < end_seconds")
         rng = [a, None if end_seconds is None else float(end_seconds)]
     return f"""-- resolve-pilot: render_current_timeline
-{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}local preset, fmt, codec, rng = {to_lua(preset)}, {to_lua(format)}, {to_lua(codec)}, {to_lua(rng)}
+{_TIMELINE_PREAMBLE}{_TIMELINE_FPS}{_SET_FORMAT}local preset, fmt, codec, rng = {to_lua(preset)}, {to_lua(format)}, {to_lua(codec)}, {to_lua(rng)}
 local settings = {to_lua(settings)}
 local page = resolve:GetCurrentPage()
 local function finish(r)
@@ -2467,29 +2587,8 @@ if preset and not project:LoadRenderPreset(preset) then
   return finish({{ok = false, error = "Unknown render preset: " .. preset,
     available_presets = project:GetRenderPresetList()}})
 end
-if fmt then
-  -- accept the extension ("mp4") or Resolve's name ("MP4", "QuickTime")
-  local ext
-  for name, e in pairs(project:GetRenderFormats() or {{}}) do
-    if name ~= "__flags" and (e:lower() == fmt:lower() or name:lower() == fmt:lower()) then ext = e end
-  end
-  if not ext then
-    local names = {{}}
-    for name, e in pairs(project:GetRenderFormats() or {{}}) do if name ~= "__flags" then names[#names + 1] = e end end
-    table.sort(names)
-    return finish({{ok = false, error = "Unknown render format: " .. fmt, available_formats = names}})
-  end
-  local code
-  for name, c in pairs(project:GetRenderCodecs(ext) or {{}}) do
-    if name ~= "__flags" and (c:lower() == codec:lower() or name:lower() == codec:lower()) then code = c end
-  end
-  if not (code and project:SetCurrentRenderFormatAndCodec(ext, code)) then
-    local names = {{}}
-    for name, c in pairs(project:GetRenderCodecs(ext) or {{}}) do if name ~= "__flags" then names[#names + 1] = c end end
-    table.sort(names)
-    return finish({{ok = false, error = "Codec " .. codec .. " is not available for " .. ext, available_codecs = names}})
-  end
-end
+local wrong = fmt and set_format(fmt, codec)
+if wrong then return finish(wrong) end
 local start = timeline:GetStartFrame()
 if rng then
   settings.SelectAllFrames = false
@@ -2524,6 +2623,56 @@ if got then
 end
 return finish(r)
 """
+
+
+# format, codec and the picture's short side in pixels (None: as large as the timeline).
+RENDER_RECIPES: dict[str, dict[str, Any]] = {
+    "web": {"format": "mp4", "codec": "H264", "short_side": 1080},
+    "web-4k": {"format": "mp4", "codec": "H264", "short_side": 2160},
+    "review": {"format": "mp4", "codec": "H264", "short_side": 720},
+    "master": {"format": "mov", "codec": "ProRes422HQ", "short_side": None},
+}
+
+
+@_snippet
+def snippet_render_versions(aspects: list[str] | None = None, recipe: str = "web",
+                            target_dir: str = "~/Desktop/Renders", name: str | None = None,
+                            fill: bool = True, start: bool = False, taken: list[str] | None = None) -> str:
+    """Queue the current timeline once per aspect (default 16:9, 9:16 and 1:1; "timeline" is its
+    own shape). recipe: web, web-4k, review or master. taken: file names (without extension)
+    in target_dir that must not be written over."""
+    recipe = _pick(recipe, tuple(RENDER_RECIPES), "recipe")
+    rows: list[dict[str, Any]] = []
+    for a in ["16:9", "9:16", "1:1"] if aspects is None else aspects:
+        a = _pick(a, (*ASPECTS, "timeline"), "aspect")
+        if any(r["aspect"] == a for r in rows):
+            continue
+        w, h = ASPECTS.get(a, (None, None))
+        rows.append({"aspect": a, "w": w, "h": h})
+    if not rows:
+        raise ValueError("aspects is empty")
+    r = RENDER_RECIPES[recipe]
+    args = dict(aspects=rows, recipe=recipe, format=r["format"], codec=r["codec"], short=r["short_side"],
+                target_dir=os.path.expanduser(target_dir), name=(name or "").strip() or None, sep=os.sep,
+                behavior="scaleToCrop" if fill else "scaleToFit", start=bool(start), taken=taken or [])
+    return _script("render_versions", args, "-- resolve-pilot: render_versions\n", _TIMELINE_PREAMBLE,
+                   _SET_FORMAT, _MAKE_VERSION)
+
+
+@_snippet
+def snippet_manage_renders(action: str = "presets", job_ids: list[str] | None = None,
+                           which: str = "finished", name: str | None = None) -> str:
+    """Render presets and the queue: presets, save_preset (the current Deliver settings), delete
+    (job_ids), clear (finished jobs, or all with which="all"), stop."""
+    action = _pick(action, ("presets", "save_preset", "delete", "clear", "stop"), "action")
+    which = _pick(which, ("finished", "all"), "which")
+    if action == "delete" and not job_ids:
+        raise ValueError("delete needs job_ids (see render_status)")
+    if action == "save_preset" and not (name or "").strip():
+        raise ValueError("save_preset needs name")
+    args = dict(action=action, job_ids=list(job_ids or []), every=which == "all", name=(name or "").strip(),
+                recipes=RENDER_RECIPES if action == "presets" else None)
+    return _script("manage_renders", args, "-- resolve-pilot: manage_renders\n", _PROJECT_PREAMBLE)
 
 
 @_snippet

@@ -172,6 +172,10 @@ _SNIPPET_SAMPLES = {
     "set_transition": {"index": 0, "name": "Push"},
     "clip_effects": {"action": "add", "effect": "Gaussian Blur"},
     "move_clips": {"indices": [0], "start_seconds": 4, "to_track": 2},
+    "group_clips": {"action": "compound", "clips": ["V1:0", "A1:0"]},
+    "clip_takes": {"index": 0, "action": "add", "source": "/x.mov"},
+    "mark_in_out": {"action": "set", "start_seconds": 1},
+    "manage_renders": {"action": "clear"},
     "set_tracks": {"changes": [{"track_type": "video", "index": 1, "name": "A", "locked": True}],
                    "add": [{"track_type": "audio", "sub_type": "stereo"}]},
 }

@@ -29,7 +29,7 @@ The last steps after the cut: sound, chapters, thumbnail, render.
 3. **Thumbnail** — `thumbnail_candidates(path, count=6)` returns each scene's sharpest, best-exposed frame, best first, as a contact sheet.
    - The score measures the whole frame. A sharp face behind a blurred hand can still rank high, so look at the candidates before recommending one.
    - Get the chosen frame at full size with `grab_frames(path, at_seconds=[t], width=1920, keep_files=true)`.
-4. **Render** — Use `queue_render(preset="YouTube - 1080p", start=true)`. Keep the returned `job_id` even if starting fails. Poll `render_status(job_id=...)` and check `succeeded`. Without an ID, `done` only indicates that the queue is idle.
+4. **Render** — Use `queue_render(preset="YouTube - 1080p", start=true)`. Keep the returned `job_id` even if starting fails. Poll `render_status(job_id=...)` and check `succeeded`. Without an ID, `done` only indicates that the queue is idle. For Shorts and Instagram too: `render_versions(start=true)` queues 16:9, 9:16 and 1:1 in one call; the crops are centred, so look at them first when the subject is off-centre.
 
 ## Example
 

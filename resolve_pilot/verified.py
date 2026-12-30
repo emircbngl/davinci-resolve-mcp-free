@@ -181,6 +181,16 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "group_clips": "tested against the mock only: SetClipsLinked, and CreateCompoundClip on an edit "
+                   "(add_title uses it on a scratch timeline). To check: where the compound and its sound land",
+    "clip_takes": "tested against the mock only: AddTake, SelectTakeByIndex, DeleteTakeByIndex, "
+                  "FinalizeTake on Free. To check: whether a take's end frame is exclusive, and whether "
+                  "adding one selects it",
+    "mark_in_out": "tested against the mock only: Get / Set / ClearMarkInOut on Free. To check: whether "
+                   "marks count from 0 or from the start frame, and whether the out frame is inside the range",
+    "render_versions": "tested against the mock only; it does what make_format_version and queue_render "
+                       "do. To check: StartRendering with a list of jobs, ProRes, and 2160x3840 on Free",
+    "manage_renders": "tested against the mock only: DeleteRenderJob, StopRendering, SaveAsNewRenderPreset",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "

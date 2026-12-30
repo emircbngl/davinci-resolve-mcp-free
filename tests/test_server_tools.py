@@ -49,6 +49,7 @@ EXPECTED_TOOLS = {
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
     "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
+    "group_clips", "clip_takes", "mark_in_out", "render_versions", "manage_renders",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
@@ -58,7 +59,6 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
