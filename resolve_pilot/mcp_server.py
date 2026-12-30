@@ -99,10 +99,10 @@ says what is left for the user. Resolve starts with an untitled project: manage_
 lists the projects and opens (or creates) the one to work in.
 Resolve actions (get_resolve_state, import_timeline, import_media, append_clips, remove_clips, \
 add_markers, add_quality_markers, add_subtitles, set_clip_color, apply_lut, queue_render, open_page, \
-set_clip_properties, set_tracks, set_transition, clip_effects, move_clips, export_timeline) choose \
+set_clip_properties, set_tracks, set_transition, clip_effects, move_clips, ripple_shift, export_timeline) choose \
 the channel automatically and report it in `channel`.
 Changing clips and tracks: set_clip_properties (zoom, pan, crop, opacity, scaling, speed, fades, \
-enable / disable; a 9:16 reframe), set_transition, clip_effects, move_clips and set_tracks (add, rename, mute / hide, lock) read every value back \
+enable / disable; a 9:16 reframe), set_transition, clip_effects, move_clips, ripple_shift (make room, close a gap) and set_tracks (add, rename, mute / hide, lock) read every value back \
 from Resolve; trust `ok` and `mismatched`, not the request. After a visual change, look at it \
 with timeline_frames. export_timeline writes FCPXML / EDL / AAF / OTIO / DRT for other NLEs \
 or as a backup (drt) before large edits.
@@ -2682,6 +2682,28 @@ def move_clips(
         lua_lib.snippet_move_clips(indices, track, track_type, start_seconds, to_track, linked), None, channel)
 
 
+@tool(EDIT_RESOLVE, title="Shift the rest of the timeline")
+def ripple_shift(
+    from_seconds: Annotated[float, Field(ge=0, description=(
+        "Clips that start here or later move, from the timeline start."))],
+    by_seconds: Annotated[float, Field(description="How far: positive = later, negative = earlier.")],
+    tracks: Annotated[list[str] | None, Field(description=(
+        'Only these tracks, e.g. ["V1", "A1"]. Default: all video and audio tracks.'))] = None,
+    linked: Annotated[bool, Field(description=(
+        "Take linked sound / picture along, also from other tracks or from before from_seconds."))] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Make room in the edit, or close a gap: every clip from a point on moves by the same time,
+    grades, effects and titles included (Resolve 21.1.2+).
+
+    A clip that starts earlier and runs across the point stays. Nothing is overwritten: when a
+    clip that stays is in the way, or a track is locked, nothing moves (`occupied_by`). Markers
+    and captions stay (`captions_left`). `transitions_lost` counts transitions that went.
+    """
+    return control.perform(
+        lua_lib.snippet_ripple_shift(from_seconds, by_seconds, tracks, linked), None, channel, timeout=55.0)
+
+
 class TrackChange(BaseModel):
     track_type: Literal["video", "audio", "subtitle"]
     index: int = Field(ge=1, description="Track number (V1 / A1 = 1).")
@@ -3938,6 +3960,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "set_transition": _LUA_ONLY,
     "clip_effects": _LUA_ONLY,
     "move_clips": _LUA_ONLY,
+    "ripple_shift": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],

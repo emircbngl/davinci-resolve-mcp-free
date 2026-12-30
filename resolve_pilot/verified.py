@@ -181,6 +181,8 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "ripple_shift": "tested against the mock only; it makes the MoveItems call move_clips makes, "
+                    "once per track",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
