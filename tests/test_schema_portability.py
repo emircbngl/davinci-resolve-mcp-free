@@ -203,6 +203,31 @@ def test_tool_details_are_available_on_demand():
     assert len(mcp_server.get_workflow_guide("setup_bridge")["guide"]) > len(short)
 
 
+def test_short_descriptions_keep_the_warnings_that_prevent_damage():
+    """A client that never opens the guide still has to see these."""
+    short = {t.name: t.description for t in asyncio.run(mcp_server.mcp.list_tools())}
+    for name, *phrases in (
+        ("run_lua", "change or delete anything", "confirm destructive steps", "result.ok"),
+        ("remove_clips", "confirm with the user", "pass `names`"),
+        ("resolve_pilot_status", "nothing has run", "lua_code"),
+        ("import_timeline", "plan_check.ok"),
+        ("move_clips", "Transitions", "read the timeline again"),
+        ("apply_lut", "Replaces the LUT", "confirm with the user"),
+        ("grade_clips", "checkpoint first"),
+        ("edit_markers", "cannot be undone", "confirm with the user"),
+        ("send_keystroke", "confirm delete or overwrite"),
+        ("menu_pick", "delete or overwrite"),
+        ("set_clip_properties", "mismatched"),
+        ("set_fusion_inputs", "mismatched"),
+        ("insert_fusion_template", "check_before_retry"),
+        ("add_subtitles", "plan_id"),
+        ("queue_render", "before retrying"),
+        ("manage_projects", "confirm the switch"),
+    ):
+        for phrase in phrases:
+            assert phrase in short[name], (name, phrase)
+
+
 def test_schema_compaction_failures_are_logged(capsys, monkeypatch):
     def boom(name):
         raise RuntimeError("manager broke")
