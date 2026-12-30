@@ -326,6 +326,20 @@ Designed for agents:
 
 Read-only context a client can load without a tool call: `resolve://traps` (the known-traps ledger), `resolve://capabilities` (which tool works on which channel — studio, bridge, Console window, paste-Lua, macOS UI — plus Free / Studio / Resolve 21.1+ and permission notes), `resolve://state` (the open project and timeline when live, else how to connect; answers within seconds) and `resolve://guide/{name}` (the workflow guides).
 
+## Try it on your Resolve
+
+One command runs the tools in the DaVinci Resolve on your computer and says which of them work there:
+
+```bash
+/path/to/resolve-pilot selftest     # the same program your MCP client starts
+```
+
+It asks before it starts, and takes a few minutes. It saves the project you have open, works in a scratch project with small clips it makes itself (needs ffmpeg), opens your project again and deletes the scratch one. If a step fails, the scratch project is kept so you can look at it. Leave Resolve alone while it runs: if another project is opened meanwhile, the test stops rather than touch it.
+
+Each result is checked twice: the timeline is read back, and the picture is looked at in exported frames. The report has your Resolve version, your system and what passed or failed, without your folders, user name or project name. The last line is a link that opens a GitHub issue with the report filled in; nothing is sent unless you submit it. Reports from Studio, Windows, Linux and other Resolve versions help the most.
+
+`--only move_clips,add_title` runs just those, `--list` shows all steps. On Windows and Linux, Resolve Free 21.1.2+ cannot be reached live, so the test cannot run there.
+
 ## Architecture
 
 ```
@@ -338,6 +352,7 @@ resolve_pilot/
 ├── lua_snippets/     parameterized Lua for the Resolve Console
 ├── studio_api/       Resolve Studio's Python API
 ├── ui_automation/    osascript + macOS Accessibility, Resolve window capture
+├── selftest.py       `resolve-pilot selftest`: the tools in a real Resolve
 ├── control.py        channel routing: Studio API → bridge → paste-able Lua
 ├── skills/           workflow guides (served over MCP)
 └── mcp_server.py     MCP entry point (mcp SDK 1.x and 2.x)
@@ -410,7 +425,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 No tool has been run by the maintainers through Resolve Studio's Python API (the studio channel) or on Windows or Linux (some API behaviour in resolve://traps was measured with Python on 21.0.4). On Resolve 21.2.0 Free (macOS) the maintainers measured that the bridge cannot start (the Scripts menu starts nothing; the Console's Lua has no file access); the tools marked "Console window" were run there or on 21.2.2 Free through the console channel, the others not yet. Users report the bridge starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand. A Console probe on 21.2.0 Free printed, tab-separated, `nil	nil	table	nil	nil	userdata	nil	function	function	table	function	function` for type(io), type(ffi), type(bmd), type(bmd.readfile), type(bmd.writefile), type(fusion), type(require), type(load), type(loadstring), type(os), type(os.getenv) and type(bmd.getusing). fusion:LoadComp can read a .comp and nothing there can write a file, so the bridge still has no file transport on 21.1.2+ Free.
 <!-- verified-matrix:end -->
 
-Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux and macOS; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome. Linux/Windows UI automation is not planned — the live bridge covers those platforms.
+Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux and macOS; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome: `resolve-pilot selftest` writes one. Linux/Windows UI automation is not planned — the live bridge covers those platforms.
 
 ## License
 
