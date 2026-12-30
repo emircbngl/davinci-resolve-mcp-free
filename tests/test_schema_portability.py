@@ -212,6 +212,7 @@ def test_short_descriptions_keep_the_warnings_that_prevent_damage():
         ("resolve_pilot_status", "nothing has run", "lua_code"),
         ("import_timeline", "plan_check.ok"),
         ("move_clips", "Transitions", "read the timeline again"),
+        ("ripple_shift", "captions_left", "transitions_lost"),
         ("apply_lut", "Replaces the LUT", "confirm with the user"),
         ("grade_clips", "checkpoint first"),
         ("edit_markers", "cannot be undone", "confirm with the user"),

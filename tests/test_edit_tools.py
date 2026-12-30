@@ -199,6 +199,63 @@ def test_a_move_that_hurts_others_is_not_ok(cut, harm):
     assert not out["ok"] and out["others_changed"] == ["a"]
 
 
+# --- shifting the rest --------------------------------------------------------------
+
+def test_a_shift_makes_room_on_every_track_and_a_second_one_closes_it(cut):
+    execute('mock.place("video", 2, "title", 120, 24) mock.place("audio", 2, "music", 0, 400)')
+    before = layout()
+    out = mcp_server.ripple_shift(from_seconds=4, by_seconds=2)
+    assert out["ok"] and out["shift_seconds"] == 2
+    assert (out["moved"], out["moved_by_track"]) == (3, {"V1": 1, "V2": 1, "A1": 1})
+    # the music starts earlier and runs across the point: it stays
+    assert layout() == ["v1 a 0-96", "v1 b 144-240", "v2 title 168-192", "a1 a 0-96", "a1 b 144-240", "a2 music 0-400"]
+    assert mcp_server.ripple_shift(from_seconds=4, by_seconds=-2)["ok"] and layout() == before
+
+
+def test_a_shift_over_what_stays_is_refused(cut):
+    out = mcp_server.ripple_shift(from_seconds=4, by_seconds=-1)
+    assert not out["ok"] and [(b["track"], b["name"]) for b in out["occupied_by"]] == [("V1", "a"), ("A1", "a")]
+    assert "before the timeline" in mcp_server.ripple_shift(from_seconds=0, by_seconds=-1)["error"]
+    assert "half a frame" in mcp_server.ripple_shift(from_seconds=0, by_seconds=0.01)["error"]
+    assert "No clip" in mcp_server.ripple_shift(from_seconds=60, by_seconds=1)["error"]
+    assert "no V7" in mcp_server.ripple_shift(from_seconds=0, by_seconds=1, tracks=["V7"])["error"]
+    execute('rp.timeline():SetTrackLock("audio", 1, true)')
+    assert "A1 is locked" in mcp_server.ripple_shift(from_seconds=4, by_seconds=1)["error"]
+    assert layout() == BOTH and execute("return mock.moves") is None
+
+
+def test_a_shift_of_one_track_takes_the_linked_sound_unless_told_not_to(cut):
+    assert mcp_server.ripple_shift(from_seconds=4, by_seconds=1, tracks=["v1"])["moved_by_track"] == {"V1": 1, "A1": 1}
+    out = mcp_server.ripple_shift(from_seconds=4, by_seconds=1, tracks=["V1"], linked=False)
+    assert out["ok"] and layout() == ["v1 a 0-96", "v1 b 144-240", "a1 a 0-96", "a1 b 120-216"]
+
+
+def test_a_shift_keeps_sound_that_starts_before_the_point_in_sync(cut):
+    # J-cut: b's sound comes in 24 frames before its picture, a's sound ends there
+    execute('local a1 = rp.timeline().tracks.audio[1] a1[1].dur = 72 a1[2].start = a1[2].start - 24')
+    assert mcp_server.ripple_shift(from_seconds=4, by_seconds=1)["ok"]
+    assert layout() == ["v1 a 0-96", "v1 b 120-216", "a1 a 0-72", "a1 b 96-192"]
+
+
+def test_a_shift_resolve_refuses_halfway_is_put_back(cut):
+    execute("""local move, n = rp.timeline().MoveItems, 0
+        rp.timeline().MoveItems = function(tl, ...) n = n + 1 if n == 2 then return false end return move(tl, ...) end""")
+    out = mcp_server.ripple_shift(from_seconds=4, by_seconds=2)
+    assert not out["ok"] and out["put_back"] and "refused to move A1" in out["error"] and layout() == BOTH
+
+
+def test_a_shift_that_cannot_be_put_back_says_so(cut):
+    execute("""local move, n = rp.timeline().MoveItems, 0
+        rp.timeline().MoveItems = function(tl, ...) n = n + 1 if n > 1 then return false end return move(tl, ...) end""")
+    out = mcp_server.ripple_shift(from_seconds=4, by_seconds=2)
+    assert not out["ok"] and out["put_back"] is False and "read the timeline" in out["error"]
+
+
+def test_a_shift_counts_the_captions_it_leaves(cut):
+    execute('mock.place("subtitle", 1, "early", 0, 48) mock.place("subtitle", 1, "late", 100, 48)')
+    assert mcp_server.ripple_shift(from_seconds=4, by_seconds=2)["captions_left"] == 1
+
+
 # --- speed and fades ----------------------------------------------------------------
 
 def test_faster_keeps_the_part_and_moves_nothing(cut):
@@ -283,6 +340,7 @@ def test_a_resolve_without_the_methods_says_so(live_bridge, no_studio):
     assert "21.1 or later" in mcp_server.set_transition(index=0)["error"]
     assert "21.1.2" in mcp_server.clip_effects()["error"]
     assert "21.1.2" in mcp_server.move_clips(indices=[0], start_seconds=9)["error"]
+    assert "21.1.2" in mcp_server.ripple_shift(from_seconds=0, by_seconds=9)["error"]
     out = mcp_server.set_clip_properties(indices=[0], speed_percent=50, fade_in_seconds=1)
     assert not out["ok"] and "newer Resolve" in out["clips"][0]["error"]
     assert sorted(out["clips"][0]["mismatched"]) == ["fade_in_seconds", "speed_percent"]
@@ -291,7 +349,9 @@ def test_a_resolve_without_the_methods_says_so(live_bridge, no_studio):
 @pytest.mark.parametrize("call", [
     lambda: lua.snippet_set_transition(0, seconds=0), lambda: lua.snippet_set_transition(-1),
     lambda: lua.snippet_set_transition(0, at="middle"), lambda: lua.snippet_clip_effects("add"),
-    lambda: lua.snippet_clip_effects("list", indices=[]), lambda: lua.snippet_move_clips([1]),
+    lambda: lua.snippet_clip_effects("list", indices=[]), lambda: lua.snippet_ripple_shift(-1, 1),
+    lambda: lua.snippet_ripple_shift(0, 0), lambda: lua.snippet_ripple_shift(0, 1, []),
+    lambda: lua.snippet_ripple_shift(0, 1, ["S1"]), lambda: lua.snippet_move_clips([1]),
     lambda: lua.snippet_move_clips([], start_seconds=1), lambda: lua.snippet_move_clips([0], start_seconds=-1),
     lambda: lua.snippet_set_clip_properties(speed_percent=0.2), lambda: lua.snippet_set_clip_properties(ripple=True),
     lambda: lua.snippet_set_clip_properties(fade_in_seconds=float("nan"))])

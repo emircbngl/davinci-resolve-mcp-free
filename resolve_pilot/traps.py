@@ -374,7 +374,7 @@ TRAPS: tuple[Trap, ...] = (
                  "`occupied_by`.",
         source="measured",
         measured_on="Resolve 21.2.2 Free (macOS)",
-        tools=("move_clips", "run_lua"),
+        tools=("move_clips", "ripple_shift", "run_lua"),
         lua_methods=("SetPosition", "MoveItems"),
     ),
     Trap(
