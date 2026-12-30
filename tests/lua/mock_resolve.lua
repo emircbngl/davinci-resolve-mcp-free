@@ -47,9 +47,36 @@ function Mpi:GetClipProperty(key)
   if key == "Frames" then return tostring(self.frames) end
   -- What Resolve reads from the file: "Project" for ordinary footage, "Rec.2100 HLG" for iPhone HDR.
   if key == "Input Color Space" then return self.color_space or "Project" end
+  -- Media pool columns (names from other projects' dumps, not measured here).
+  if key == "Online Status" then return self.offline and "Offline" or "Online" end
+  if key == "Usage" then return tostring(self.usage or 0) end
+  if key == "Proxy Media Path" then return self.proxy or "" end
   if key == nil then return { ["File Path"] = self.path, FPS = tostring(self.fps), Frames = tostring(self.frames) } end
   return nil
 end
+
+-- Metadata, flags and proxies. A field Resolve does not know is refused; so is a proxy of
+-- another length (mock.refuse_proxy).
+local METADATA = { Scene = true, Shot = true, Take = true, Keywords = true, Comments = true,
+  Description = true, ["Camera #"] = true, ["Camera Type"] = true, ["Date Recorded"] = true }
+function Mpi:GetMetadata(key)
+  self.metadata = self.metadata or {}
+  if key then return self.metadata[key] or "" end
+  local out = { __flags = 1 }
+  for k, v in pairs(self.metadata) do out[k] = v end
+  return out
+end
+function Mpi:SetMetadata(key, value)
+  if not METADATA[key] or type(value) ~= "string" then return false end
+  self:GetMetadata()
+  self.metadata[key] = value
+  return true
+end
+function Mpi:AddFlag(color) self.flags = self.flags or {}; table.insert(self.flags, color); return true end
+function Mpi:GetFlagList() return { unpack(self.flags or {}) } end
+function Mpi:ClearFlags(color) if color ~= "All" then return false end self.flags = {}; return true end
+function Mpi:LinkProxyMedia(path) if mock.refuse_proxy then return false end self.proxy = path; return true end
+function Mpi:UnlinkProxyMedia() self.proxy = nil; return true end
 
 -- TimelineItem ---------------------------------------------------------------
 local Item = {}

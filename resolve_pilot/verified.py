@@ -181,6 +181,12 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "media_pool": "tested against the mock only. To check in Free's Lua: whether GetClipProperty "
+                  "gives Usage, Online Status and Proxy Media Path, and GetMetadata without a "
+                  "field all of them; a compound clip and synced sound with find=unused",
+    "edit_media_pool": "tested against the mock only. To check in Free's Lua: SetMetadata, AddFlag, "
+                       "ClearFlags, MoveClips over many clips, LinkProxyMedia and "
+                       "UnlinkProxyMedia",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "

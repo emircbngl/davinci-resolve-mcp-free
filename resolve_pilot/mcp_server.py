@@ -13,6 +13,7 @@ Tool groups:
             set_clip_color, apply_lut, queue_render, render_status, open_page, run_lua,
             list_lua_snippets, render_lua_snippet
 - timeline: import_media, append_clips, remove_clips (live building, no FCPXML)
+- pool:     media_pool, edit_media_pool
 - inspector / tracks: set_clip_properties, set_tracks, export_timeline
 - macOS UI: send_keystroke, menu_pick, open_ai_feature
 
@@ -57,7 +58,8 @@ except ImportError:  # mcp 1.x
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from resolve_pilot import (
-    __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, resolve_app, traps, verified,
+    __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, media_pool as pool, resolve_app,
+    traps, verified,
 )
 from resolve_pilot.bridge import console
 from resolve_pilot.analyzers import frames as frame_grab
@@ -2208,6 +2210,233 @@ def import_media(
                            channel, timeout=45.0 + 5.0 * len(full))
 
 
+MediaPoolIds = Annotated[list[str] | None, Field(min_length=1, max_length=1000, description=(
+    "media_pool_id of the clips, from media_pool."))]
+
+
+def _pool_rows(channel: str, **args: Any) -> dict[str, Any]:
+    """The media pool's clips as media_pool.lua reads them, over a live channel."""
+    out = control.perform(lua_lib.snippet_media_pool("read", **args), None, channel, timeout=55.0)
+    if not out.get("ok"):
+        raise ValueError(out.get("error") or "Resolve did not list the media pool")
+    return out
+
+
+def _pool_row(r: dict[str, Any]) -> dict[str, Any]:
+    row = {"media_pool_id": r.get("id"), "name": r.get("name"), "bin": r.get("bin")}
+    for key in ("path", "type", "used", "why", "metadata", "flags", "proxy"):
+        if r.get(key) not in (None, []):
+            row[key] = r[key]
+    if r.get("frames") and r.get("fps"):
+        row["seconds"] = _r(r["frames"] / r["fps"], 1)
+    return row
+
+
+@tool(READ, title="Media pool clips")
+def media_pool(
+    find: Annotated[Literal["all", "unused", "missing", "duplicates"], Field(description=(
+        "unused: on no timeline. missing: the file is gone. duplicates: the same file twice, or "
+        "a copy of it from another folder."))] = "all",
+    bin: Annotated[str | None, Field(description="Only this bin and those below it, e.g. 'B-roll/Day 1'.")] = None,
+    media_pool_ids: MediaPoolIds = None,
+    query: Annotated[str | None, Field(description="Only names that contain this.")] = None,
+    include_metadata: Annotated[bool, Field(description="Also metadata, flags and the linked proxy.")] = False,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=500)] = 100,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List the media pool's clips with bin, file and whether a timeline uses them, or find unused,
+    missing and duplicate ones. Follow next_offset. Read `note` before calling a clip unused.
+
+    Unused means on none of the project's timelines. Clips inside compound or multicam clips
+    cannot be seen from outside; `note` says when there are any. Sound synced to a picture may
+    also show as unused. Missing is checked on this machine's disks, so an unplugged drive
+    counts; `missing_folders` shows which folders the files were in. Duplicates come in groups:
+    "same file" is one file in the pool more than once, "copy" the same name, length and size
+    in bytes from another place. Nothing is changed: edit_media_pool(action="move") puts what
+    was found into a bin of its own.
+    """
+    if media_pool_ids is not None and bin is not None:
+        raise ValueError("Choose clips by media_pool_ids or by bin, not both")
+    if control.choose_channel(channel, studio_supported=False) == "manual":
+        out = control.perform(lua_lib.snippet_media_pool("read", media_pool_ids, bin, print_rows=True),
+                              None, "manual")
+        out["note"] += (" It prints one line per clip (id | name | bin | use | status | file), up to 200. "
+                        "find, query and include_metadata need a live connection.")
+        return out
+    # Without metadata first: it is read for the clips of the answer only.
+    read = _pool_rows(channel, ids=media_pool_ids, bin=bin)
+    rows = [r for r in read["clips"] if not query or query.casefold() in (r.get("name") or "").casefold()]
+    out: dict[str, Any] = {"channel": read["channel"], "ok": True, "find": find, "in_scope": len(rows)}
+    if find == "duplicates":
+        found: list[Any] = pool.duplicates(rows)
+    elif find == "missing":
+        found = pool.missing(rows)
+        folders: dict[str, int] = {}
+        for r in found:
+            folder = re.sub(r"[\\/][^\\/]*$", "", r["path"])
+            folders[folder] = folders.get(folder, 0) + 1
+        out["missing_folders"] = [{"folder": f, "clips": n} for f, n in sorted(folders.items())[:50]]
+    elif find == "unused":
+        # Timelines, compound clips and titles have no file; they are not footage.
+        found = [r for r in rows if r.get("path") and not r.get("used")]
+        notes = [f"{read['timelines']} timeline(s) were looked through."]
+        if read.get("sealed"):
+            notes.append(f"{read['sealed']} compound, multicam or Fusion clip(s) lie on them whose "
+                         "contents cannot be seen: a clip used only inside one may be listed here.")
+        out["note"] = " ".join(notes)
+    else:
+        found = rows
+    page = found[offset:offset + limit]
+    out["total"] = len(found)
+    if offset + limit < len(found):
+        out["next_offset"] = offset + limit
+    shown = [r for g in page for r in g["clips"]] if find == "duplicates" else page
+    if include_metadata and shown:
+        ids = [r["id"] for r in shown if r.get("id")]
+        more = {r["id"]: r for r in _pool_rows(channel, ids=ids, usage=False, metadata=[])["clips"]}
+        for r in shown:
+            r.update({k: more[r["id"]].get(k) for k in ("metadata", "flags", "proxy") if r.get("id") in more})
+    if find == "duplicates":
+        out["groups"] = [{"kind": g["kind"], "clips": [_pool_row(r) for r in g["clips"]]} for g in page]
+    else:
+        out["clips"] = [_pool_row(r) for r in page]
+    return out
+
+
+class MetadataValue(BaseModel):
+    field: str = Field(min_length=1, description=(
+        "Resolve's own field name, in English: Scene, Shot, Take, Keywords, Description, Comments, Camera #."))
+    value: str = Field(description="Empty clears the field.")
+
+
+@tool(EDIT_RESOLVE, title="Organize the media pool")
+def edit_media_pool(
+    action: Annotated[Literal["set", "move", "sort", "link_proxy", "unlink_proxy"], Field(description=(
+        "set: metadata and flags. move: into bin. sort: into bins by date or camera. "
+        "link_proxy: from proxy_path."))],
+    media_pool_ids: MediaPoolIds = None,
+    from_bin: Annotated[str | None, Field(description=(
+        "Instead of ids: every clip in this bin and those below it. sort and link_proxy take the "
+        "whole pool without either."))] = None,
+    metadata: Annotated[list[MetadataValue] | None, Field(description="set: fields to write.")] = None,
+    add_flags: Annotated[list[str] | None, Field(description="set: flag colors, e.g. ['Green'].")] = None,
+    clear_flags: Annotated[bool, Field(description="set: take all flags off first.")] = False,
+    bin: Annotated[str | None, Field(description=(
+        "move: the target, e.g. 'Unused'. sort: the bin to make the new ones in (default: the root). "
+        "Created when missing."))] = None,
+    by: Annotated[list[Literal["date", "camera"]] | None, Field(max_length=2, description=(
+        "sort: ['date'], ['camera'], or both for bins in bins, in that order."))] = None,
+    proxy_path: Annotated[str | None, Field(description=(
+        "link_proxy: a folder whose files carry the clips' names, or for one clip the proxy file."))] = None,
+    preview: Annotated[bool, Field(description=(
+        "sort, and link_proxy from a folder: only show what would happen. Pass false to do it."))] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Write clip metadata and flags, put clips into bins, sort them by date or camera, link or
+    unlink proxies. sort and folder proxies only show the plan until preview=false. No clip or
+    file is deleted.
+
+    Every clip is read back and comes with `ok`; set also returns what a field held `before`,
+    move and sort the bin a clip came `from`, so a change can be taken back.
+
+    sort uses the recording time and camera model in each file. A camera number or type set in
+    Resolve ("Camera #", "Camera Type") goes before the model. Without a recording time
+    the file's own date counts (`dated_by_file_time`): on copied files that is often the day of
+    the copy, so check those. Timelines and compound clips stay where they are.
+
+    link_proxy looks through the folder and those below it for files with the clip's name, also
+    with "_proxy" at the end. A clip is left out and named under `unclear` when several fit or
+    the length differs. It does not make proxy files.
+    """
+    if media_pool_ids is not None and from_bin is not None:
+        raise ValueError("Choose clips by media_pool_ids or by from_bin, not both")
+    chosen: dict[str, Any] = {"ids": media_pool_ids, "bin": from_bin}
+    if action == "set":
+        return control.perform(lua_lib.snippet_media_pool(
+            "set", **chosen, metadata=[m.model_dump() for m in metadata or []], flags=add_flags,
+            clear_flags=clear_flags), None, channel, timeout=55.0)
+    if action == "unlink_proxy":
+        return control.perform(lua_lib.snippet_media_pool("unlink_proxy", **chosen), None, channel, timeout=55.0)
+    if action == "move":
+        if not bin or (media_pool_ids is None and from_bin is None):
+            raise ValueError("move needs bin, and media_pool_ids or from_bin")
+        ids = media_pool_ids
+        if ids is None:
+            _needs_live(channel, "move with from_bin")
+            ids = [r["id"] for r in _pool_rows(channel, **chosen, usage=False)["clips"]]
+            if not ids:
+                raise ValueError(f"The bin '{from_bin}' has no clips")
+        return control.perform(lua_lib.snippet_media_pool("move", moves=[{"bin": bin, "ids": ids}]),
+                               None, channel, timeout=55.0)
+
+    if action == "link_proxy":
+        if not proxy_path:
+            raise ValueError("link_proxy needs proxy_path: a folder, or the proxy file of one clip")
+        source = Path(proxy_path).expanduser().resolve()
+        if not source.exists():
+            raise FileNotFoundError(str(source))
+        if source.is_file():
+            if not media_pool_ids or len(media_pool_ids) != 1:
+                raise ValueError("A single proxy file needs exactly one id in media_pool_ids")
+            return control.perform(lua_lib.snippet_media_pool(
+                "link_proxy", links=[{"id": media_pool_ids[0], "path": str(source)}]), None, channel)
+        _needs_live(channel, "link_proxy from a folder")
+        rows = _pool_rows(channel, **chosen, usage=False)["clips"]
+        found = _pool_job(["proxy", str(source), preview], rows,
+                          lambda report: pool.match_proxies(rows, source, lambda ps: pool.probe_all(ps, report)))
+        if found.get("status") == "running":
+            return found
+        plan = {"unclear": found["unclear"][:50], "unclear_count": len(found["unclear"]),
+                "unmatched": found["unmatched"][:50], "unmatched_count": len(found["unmatched"])}
+        if preview or not found["links"]:
+            return {"ok": True, "preview": True, "would_link": len(found["links"]), "links": found["links"][:50],
+                    **plan, "next_step": "Call again with preview=false to link them." if found["links"]
+                    else "No file fits a clip by name: nothing to link."}
+        return {**control.perform(lua_lib.snippet_media_pool("link_proxy", links=found["links"]),
+                                  None, channel, timeout=55.0), **plan}
+
+    if not by:
+        raise ValueError("sort needs by: ['date'], ['camera'] or both")
+    _needs_live(channel, "sort")
+    order, under = list(dict.fromkeys(by)), lua_lib.normalize_bin(bin)
+    rows = _pool_rows(channel, **chosen, usage=False,
+                      metadata=[*pool.CAMERA_FIELDS, *pool.DATE_FIELDS])["clips"]
+    found = _pool_job(["sort", order, under, preview], rows, lambda report: pool.sort_plan(
+        rows, order, under, pool.probe_all([r["path"] for r in rows if r.get("path")], report)))
+    if found.get("status") == "running":
+        return found
+    moves, unsure = found["moves"], found["dated_by_file_time"]
+    plan = {"bins": pool.bin_summary(moves), "already_there": found["already_there"],
+            "without_file": found["without_file"], "dated_by_file_time": unsure[:20],
+            "dated_by_file_time_count": len(unsure)}
+    if preview or not moves:
+        return {"ok": True, "preview": True, "would_move": sum(map(len, moves.values())), **plan,
+                "next_step": "Show the user the bins, then call again with preview=false." if moves
+                else "Every clip is already in its bin."}
+    done = control.perform(lua_lib.snippet_media_pool(
+        "move", moves=[{"bin": b, "ids": [r["id"] for r in rs]} for b, rs in moves.items()]),
+        None, channel, timeout=55.0)
+    return {**done, **plan}
+
+
+def _needs_live(channel: str, what: str) -> None:
+    if control.choose_channel(channel, studio_supported=False) == "manual":
+        raise ValueError(f"{what} reads the media pool first, so it needs a live connection to "
+                         "Resolve: see setup_bridge.")
+
+
+def _pool_job(kind: list[Any], rows: list[dict[str, Any]], work) -> dict[str, Any]:
+    """Looking into hundreds of files can take longer than a client waits for one call."""
+    key = hashlib.sha1(json.dumps([kind, rows], sort_keys=True).encode()).hexdigest()[:14]
+    job = _jobs.run(f"media-pool-{key}", work, 40.0)
+    if job["status"] == "done":
+        return job["result"]
+    done, total = job["progress"] or [0, len(rows)]
+    return {"status": "running", "files_done": done, "files": total, "elapsed_seconds": job["elapsed_seconds"],
+            "next_step": "Still reading the files. Call edit_media_pool again with the same arguments."}
+
+
 class ClipIn(BaseModel):
     source: str | None = Field(None, description=(
         "Absolute media file path. Imported into the current bin if it is not in the media pool yet."))
@@ -3881,6 +4110,8 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "set_transition": _LUA_ONLY,
     "clip_effects": _LUA_ONLY,
     "move_clips": _LUA_ONLY,
+    "media_pool": _LUA_ONLY,
+    "edit_media_pool": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
