@@ -1,5 +1,6 @@
 """make_shorts: from a talk to finished vertical files, measured on the files."""
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -58,7 +59,7 @@ def test_a_talk_becomes_vertical_captioned_files_at_the_right_level(talk):
     assert img.getpixel((20, 96))[0] > 180 and img.getpixel((88, 96))[2] > 180     # the whole picture is there
     assert yellow(img) > 20                                                         # and a lit word
     assert sorted(p.name for p in (talk.parent / "Shorts").iterdir()) == sorted(
-        [first["path"].rsplit("/", 1)[1], second["path"].rsplit("/", 1)[1]])        # nothing half done beside them
+        [Path(first["path"]).name, Path(second["path"]).name])        # nothing half done beside them
     assert mcp_server.make_shorts(transcript_id=TID, make=make)["shorts"] == out["shorts"]    # a repeat makes nothing
 
 

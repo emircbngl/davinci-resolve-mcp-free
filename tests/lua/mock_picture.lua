@@ -156,7 +156,8 @@ function Project:StartRendering(jobs)
     local command = string.format('ffmpeg -loglevel error -y -stream_loop -1 -t %f -i "%s" -vf scale=%d:%d,setsar=1 -c:v %s "%s/%s"',
       (j.MarkOut + 1 - j.MarkIn) / 24, j.source, j.FormatWidth, j.FormatHeight,
       "libx264 -preset ultrafast -pix_fmt yuv420p", j.TargetDir, j.OutputFilename)
-    self.done[id] = os.execute(command) == 0
+    local said = os.execute(command)
+    self.done[id] = said == 0 or said == true   -- true: a LuaJIT built with Lua 5.2 compatibility
     all = all and self.done[id]
   end
   return all
