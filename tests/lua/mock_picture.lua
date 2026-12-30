@@ -118,7 +118,8 @@ function Project:StartRendering(id)
   local j = self.job_info[id]
   local command = string.format('ffmpeg -loglevel error -y -t %f -i "%s" -c:v mpeg4 "%s/%s"',
     (j.MarkOut + 1 - j.MarkIn) / 24, j.source, j.TargetDir, j.OutputFilename)
-  self.done = os.execute(command) == 0
+  local said = os.execute(command)
+  self.done = said == 0 or said == true   -- true: a LuaJIT built with Lua 5.2 compatibility
   return self.done
 end
 function Project:IsRenderingInProgress() return false end
