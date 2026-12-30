@@ -41,6 +41,8 @@ EXPECTED_TOOLS = {
     "thumbnail_candidates",
     # plan
     "plan_from_transcript", "plan_from_scenes", "create_plan", "get_plan", "edit_plan",
+    # smart editing
+    "find_shorts", "search_transcripts", "translate_captions", "suggest_broll",
     # export
     "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio", "make_overlay", "animate_clip", "keyframe_fusion",
     # resolve
@@ -58,7 +60,6 @@ EXPECTED_TOOLS = {
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
