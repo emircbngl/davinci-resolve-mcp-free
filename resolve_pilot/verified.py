@@ -185,6 +185,7 @@ NOT_YET: dict[str, str] = {
                     "once per track",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
+    "reset_console": "tested against a stand-in for the Console only",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
                        "(Studio-only); scene cut detection was not opened (-1743)",
     "duplicate_title": "tested against the mock only; a native title goes the way of "

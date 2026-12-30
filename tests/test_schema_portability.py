@@ -208,6 +208,7 @@ def test_short_descriptions_keep_the_warnings_that_prevent_damage():
     short = {t.name: t.description for t in asyncio.run(mcp_server.mcp.list_tools())}
     for name, *phrases in (
         ("run_lua", "change or delete anything", "confirm destructive steps", "result.ok"),
+        ("reset_console", "are lost", "not stopped"),
         ("remove_clips", "confirm with the user", "pass `names`"),
         ("resolve_pilot_status", "nothing has run", "lua_code"),
         ("import_timeline", "plan_check.ok"),

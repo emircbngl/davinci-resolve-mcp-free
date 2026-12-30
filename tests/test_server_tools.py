@@ -32,7 +32,7 @@ def test_tool_hints_match_what_the_tools_do():
 # register (or a stray one) must fail here, not in an agent session.
 EXPECTED_TOOLS = {
     # session
-    "resolve_pilot_status", "get_workflow_guide", "setup_bridge",
+    "resolve_pilot_status", "get_workflow_guide", "setup_bridge", "reset_console",
     # analyze
     "probe_media", "detect_scenes", "detect_beats", "transcribe_audio", "analyze_quality",
     "scan_speech", "scan_folder",
