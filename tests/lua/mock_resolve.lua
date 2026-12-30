@@ -442,7 +442,9 @@ function Project:GetCurrentTimeline() return self.current end
 function Project:SetCurrentTimeline(tl) self.current = tl; return true end
 function Project:GetMediaPool() return self.pool end
 -- Tables from the real API carry an internal "__flags" key next to the list items.
-function Project:GetRenderPresetList() return { "H.264 Master", "YouTube - 1080p", __flags = 4194304 } end
+function Project:GetRenderPresetList()
+  return { "H.264 Master", "YouTube - 1080p", (self.saved_presets or {})[1], __flags = 4194304 }
+end
 function Project:RefreshLUTList() self.luts_refreshed = true; return true end
 function Project:LoadRenderPreset(name)
   for _, p in ipairs(self:GetRenderPresetList()) do
@@ -481,7 +483,13 @@ function Project:AddRenderJob()
     TargetDir = s.TargetDir or "/out", OutputFilename = (s.CustomName or id) .. "." .. fc.format }
   return id
 end
-function Project:StartRendering() self.rendering = true; return true end
+function Project:StartRendering(jobs) self.rendering, self.started_with = true, jobs; return true end
+function Project:StopRendering() self.rendering = false end
+function Project:DeleteRenderJob(id)
+  for i, j in ipairs(self.render_jobs) do if j == id then table.remove(self.render_jobs, i); return true end end
+  return false
+end
+function Project:SaveAsNewRenderPreset(name) self.saved_presets = { name }; return true end
 function Project:IsRenderingInProgress() return self.rendering == true end
 function Project:GetRenderJobList()
   local out = {}
@@ -493,6 +501,7 @@ function Project:GetRenderJobList()
   return out
 end
 function Project:GetRenderJobStatus(id)
+  if (mock.job_states or {})[id] then return { JobStatus = mock.job_states[id] } end
   return { JobStatus = self.rendering and "Rendering" or "Ready", CompletionPercentage = self.rendering and 40 or 0,
     EstimatedTimeRemainingInMs = self.rendering and 12000 or nil }
 end
@@ -704,10 +713,19 @@ function Timeline:CreateCompoundClip(items, opts)
   table.insert(project.pool.current.clips, mpi)
   local doomed = {}
   for _, it in ipairs(items) do doomed[it] = true end
-  local v1 = self.tracks.video[1]
-  for i = #v1, 1, -1 do if doomed[v1[i]] then table.remove(v1, i) end end
+  local home = items[1].track_index or 1   -- the lowest video track among them
+  for _, it in ipairs(items) do
+    if it.track_type == "video" then home = math.min(home, it.track_index) end
+  end
+  for _, tracks in pairs(self.tracks) do
+    for _, track in ipairs(tracks) do
+      for i = #track, 1, -1 do if doomed[track[i]] then table.remove(track, i) end end
+    end
+  end
   local cc = Item.new(mpi.name, first, last - first, nil, mpi)
-  table.insert(v1, cc)
+  cc.track_type, cc.track_index = "video", home
+  table.insert(self.tracks.video[home], cc)
+  table.sort(self.tracks.video[home], function(a, b) return a.start < b.start end)
   return cc
 end
 
@@ -811,6 +829,58 @@ function Timeline:DeleteMarkerAtFrame(f)
   self.markers[f] = nil
   return true
 end
+
+-- Marks, takes and links -------------------------------------------------------------
+-- From Blackmagic's scripting README, not measured: these show that the snippets read back
+-- what they did, not how Resolve behaves. mock.marks_from_zero: marks count from 0.
+function Timeline:GetMarkInOut()
+  local out = {}
+  for k, m in pairs(self.marks or {}) do out[k] = { ["in"] = m[1], out = m[2] } end
+  return out
+end
+function Timeline:SetMarkInOut(a, b, kind)
+  if mock.marks_from_zero and a >= self.start then return false end
+  self.marks = self.marks or {}
+  for _, k in ipairs(kind == "all" and { "video", "audio" } or { kind }) do self.marks[k] = { a, b } end
+  return true
+end
+function Timeline:ClearMarkInOut(kind)
+  for _, k in ipairs(kind == "all" and { "video", "audio" } or { kind }) do (self.marks or {})[k] = nil end
+  return true
+end
+function Timeline:SetClipsLinked(items, on)
+  if mock.refuse_links then return false end
+  for _, a in ipairs(items) do
+    a.links = {}
+    for _, b in ipairs(items) do if on and b ~= a then table.insert(a.links, b) end end
+  end
+  return true
+end
+function Item:GetTakesCount() return #(self.takes or {}) end
+function Item:GetSelectedTakeIndex() return self.take or 0 end
+function Item:GetTakeByIndex(i) return self.takes[i] end
+function Item:AddTake(mpi, a, b)
+  if mock.refuse_takes then return false end
+  self.takes = self.takes or { { mediaPoolItem = self:GetMediaPoolItem(), startFrame = self.left, endFrame = self.left + self.dur } }
+  table.insert(self.takes, { mediaPoolItem = mpi, startFrame = a, endFrame = b })
+  self.take = self.take or 1
+  return true
+end
+function Item:SelectTakeByIndex(i)
+  self.take = i
+  if mock.take_pushes then   -- a take that changes the clip's length and moves the next one
+    self.dur = self.dur + 10
+    local t = project.current.tracks[self.track_type][self.track_index]
+    for _, it in ipairs(t) do if it.start > self.start then it.start = it.start + 10 end end
+  end
+  return true
+end
+function Item:DeleteTakeByIndex(i)
+  table.remove(self.takes, i)
+  if self.take > i then self.take = self.take - 1 end
+  return true
+end
+function Item:FinalizeTake() self.takes, self.take = nil, nil return true end
 
 -- Resolve 21.2.2 Free --------------------------------------------------------------
 -- What 21.1 to 21.2.2 added and changed, as measured on 21.2.2 Free. A test that needs it
