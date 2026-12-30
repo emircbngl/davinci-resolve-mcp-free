@@ -426,17 +426,19 @@ return {{ok = true, timeline = timeline:GetName(), fps = fps, drop_frame = df, s
 
 
 @_snippet
-def snippet_render_status() -> str:
+def snippet_render_status(job_id: str | None = None) -> str:
     """List render jobs with status and progress, and whether Resolve is rendering."""
     return f"""-- resolve-pilot: render_status
-{_PROJECT_PREAMBLE}local jobs = {{}}
+{_PROJECT_PREAMBLE}local jobs, wanted = {{}}, {to_lua(job_id)}
 for _, job in ipairs(project:GetRenderJobList() or {{}}) do
-  local st = project:GetRenderJobStatus(job.JobId) or {{}}
-  local ms = st.EstimatedTimeRemainingInMs
-  jobs[#jobs + 1] = {{job_id = job.JobId, name = job.RenderJobName, timeline = job.TimelineName,
-    output = (job.TargetDir or "") .. {to_lua(os.sep)} .. (job.OutputFilename or ""),
-    status = st.JobStatus, percent = st.CompletionPercentage,
-    seconds_left = (ms and ms > 0) and ms / 1000 or nil, error = st.Error}}
+  if not wanted or job.JobId == wanted then
+    local st = project:GetRenderJobStatus(job.JobId) or {{}}
+    local ms = st.EstimatedTimeRemainingInMs
+    jobs[#jobs + 1] = {{job_id = job.JobId, name = job.RenderJobName, timeline = job.TimelineName,
+      output = (job.TargetDir or "") .. {to_lua(os.sep)} .. (job.OutputFilename or ""),
+      status = st.JobStatus, percent = st.CompletionPercentage,
+      seconds_left = (ms and ms > 0) and ms / 1000 or nil, error = st.Error}}
+  end
 end
 return {{ok = true, rendering = project:IsRenderingInProgress() and true or false, jobs = jobs}}
 """
@@ -2498,8 +2500,14 @@ end
 local got
 for _, j in ipairs(project:GetRenderJobList() or {{}}) do if j.JobId == job then got = j end end
 local go = {to_lua(bool(start))}
-if go then project:StartRendering(job) end
-local r = {{ok = true, job_id = job, timeline = timeline:GetName(), preset = preset, rendering = go}}
+local r = {{ok = true, job_id = job, timeline = timeline:GetName(), preset = preset, rendering = false}}
+if go then
+  r.started = project:StartRendering(job) == true
+  r.status = (project:GetRenderJobStatus(job) or {{}}).JobStatus
+  r.rendering = r.started and r.status == "Rendering"
+  if not r.started then r.ok, r.error = false, "StartRendering refused the queued job" end
+  if r.status == "Failed" or r.status == "Cancelled" or r.status == "Canceled" then r.ok = false end
+end
 if got then
   r.settings = {{format = got.VideoFormat, codec = got.VideoCodec, width = got.FormatWidth,
     height = got.FormatHeight, frame_rate = got.FrameRate, audio = got.IsExportAudio,

@@ -341,9 +341,16 @@ def render_current_timeline(preset: str = "H.264 Master", target_dir: str = "~/D
     job = p.AddRenderJob()
     if not job:
         return {"ok": False, "error": "AddRenderJob failed. Check the Deliver page."}
+    out = {"ok": True, "job_id": job, "timeline": tl.GetName(), "preset": preset, "rendering": False}
     if start:
-        p.StartRendering(job)
-    return {"ok": True, "job_id": job, "timeline": tl.GetName(), "preset": preset, "rendering": start}
+        started = bool(p.StartRendering(job))
+        status = (p.GetRenderJobStatus(job) or {}).get("JobStatus")
+        out.update(started=started, status=status, rendering=started and status == "Rendering")
+        if not started:
+            out.update(ok=False, error="StartRendering refused the queued job")
+        if status in ("Failed", "Cancelled", "Canceled"):
+            out["ok"] = False
+    return out
 
 
 def open_page(page: str) -> dict[str, Any]:
@@ -431,11 +438,13 @@ def export_timeline_stills(positions: list[dict], out_dir: str) -> dict[str, Any
     return {"ok": True, "timeline": tl.GetName(), "fps": fps, "drop_frame": df, "stills": stills}
 
 
-def render_jobs_status() -> dict[str, Any]:
+def render_jobs_status(job_id: str | None = None) -> dict[str, Any]:
     """Every render job with its status, plus whether Resolve is rendering now."""
     project = _current_project()
     jobs = []
     for job in project.GetRenderJobList() or []:
+        if job_id is not None and job.get("JobId") != job_id:
+            continue
         status = project.GetRenderJobStatus(job.get("JobId")) or {}
         jobs.append({"job_id": job.get("JobId"), "name": job.get("RenderJobName"),
                      "timeline": job.get("TimelineName"),
