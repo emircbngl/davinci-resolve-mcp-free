@@ -354,7 +354,7 @@ pip install -e ".[dev]"
 ruff check . && RESOLVE_PILOT_CONSOLE=off pytest
 ```
 
-See [`AGENTS.md`](AGENTS.md) for contributor guidelines. The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI covers mcp SDK 1.x and 2.x.
+See [`AGENTS.md`](AGENTS.md) for contributor guidelines. The bridge tests run the real `bridge.lua` under LuaJIT (the Lua inside Resolve) against a mock Resolve API (`tests/lua/mock_resolve.lua`); install `luajit` to run them. `tests/test_server_e2e.py` drives the server through a real MCP client. CI runs on Linux (mcp SDK 1.x and 2.x), macOS and Windows (without `luajit`, so the bridge tests are skipped there).
 
 ## Status
 
@@ -410,7 +410,7 @@ The test suite runs against a mock of Resolve's API, so this table records what 
 No tool has been run by the maintainers through Resolve Studio's Python API (the studio channel) or on Windows or Linux (some API behaviour in resolve://traps was measured with Python on 21.0.4). On Resolve 21.2.0 Free (macOS) the maintainers measured that the bridge cannot start (the Scripts menu starts nothing; the Console's Lua has no file access); the tools marked "Console window" were run there or on 21.2.2 Free through the console channel, the others not yet. Users report the bridge starting from the Console on 21.1.1 Free and not on 21.1.2 Free. On Windows and Linux, Resolve Free 21.1.2+ is left with pasting Lua by hand. A Console probe on 21.2.0 Free printed, tab-separated, `nil	nil	table	nil	nil	userdata	nil	function	function	table	function	function` for type(io), type(ffi), type(bmd), type(bmd.readfile), type(bmd.writefile), type(fusion), type(require), type(load), type(loadstring), type(os), type(os.getenv) and type(bmd.getusing). fusion:LoadComp can read a .comp and nothing there can write a file, so the bridge still has no file transport on 21.1.2+ Free.
 <!-- verified-matrix:end -->
 
-Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux and macOS; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome. Linux/Windows UI automation is not planned — the live bridge covers those platforms.
+Tools that don't touch Resolve (analysis, frames from files, plans) run in CI on Linux, macOS and Windows; transcription runs there only against a stand-in engine (mlx-whisper and faster-whisper are not exercised in CI). Reports from other Resolve versions, Studio, Windows and Linux are very welcome. Linux/Windows UI automation is not planned — the live bridge covers those platforms.
 
 ## License
 
