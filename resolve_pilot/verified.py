@@ -213,6 +213,8 @@ NOT_YET: dict[str, str] = {
                        "(Studio-only); scene cut detection was not opened (-1743)",
     "duplicate_title": "tested against the mock only; a native title goes the way of "
                        "insert_fusion_template, from a copy of the timeline",
+    "make_word_captions": "the file is checked frame by frame outside Resolve; it is the same kind "
+                          "make_overlay lays on the timeline",
 }
 
 UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "

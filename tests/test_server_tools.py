@@ -66,6 +66,7 @@ EXPECTED_TOOLS = {
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
     "set_clip_properties", "set_tracks", "export_timeline", "inspect_fusion",
+    "make_word_captions",
 }
 
 

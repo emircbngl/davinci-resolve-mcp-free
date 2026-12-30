@@ -9,7 +9,7 @@ Tool groups:
 - see:      grab_frames, scene_frames, read_video, screenshot_resolve (macOS)
 - plan:     plan_from_transcript, plan_from_scenes, create_plan, get_plan, edit_plan
 - smart:    find_shorts, search_transcripts, translate_captions, suggest_broll
-- export:   export_fcpxml, export_srt, render_preview
+- export:   export_fcpxml, export_srt, render_preview, make_word_captions
 - files:    sync_audio, clean_audio, stabilize_clip, fill_frame, match_color, make_proxies,
             convert_subtitles, check_delivery (ffmpeg only, no Resolve)
 - resolve:  get_resolve_state, import_timeline, add_markers, add_quality_markers,
@@ -76,7 +76,7 @@ from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import broll, captions, review, shorts, transcript_search, translation, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store, subtitles
-from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays
+from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays, word_captions
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -2642,9 +2642,9 @@ def _export_plan_srt(plan_id: str, transcript_ids: list[str], out_path: str | No
     return out
 
 
-def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars_per_line: int = 42,
-               max_lines: int = 2) -> tuple[list[srt_export.SrtCue], dict[str, Any], list[str]]:
-    """(captions on the plan's timeline, captions.plan_captions report, warnings)."""
+def _plan_transcripts(plan: roughcut.RoughCutPlan,
+                      transcript_ids: list[str]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """(stored transcript per source of the plan, warnings)."""
     warnings: list[str] = []
     by_source: dict[str, dict[str, Any]] = {}
     for path, tid in plan.transcript_ids.items():
@@ -2657,14 +2657,25 @@ def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars
     for tid in transcript_ids:  # explicit ones win over what the plan remembers
         data = transcripts.require_transcript(tid)
         by_source[captions.source_key(data["source_path"])] = data
+    return by_source, warnings
+
+
+def _no_transcript_warning(plan: roughcut.RoughCutPlan, missing: list[int]) -> str:
+    names = sorted({Path(plan.clips[i].source_path).name for i in missing})
+    return (f"{len(missing)} clip(s) have no transcript and get no captions "
+            f"({', '.join(names)}); transcribe_audio them and pass transcript_ids")
+
+
+def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars_per_line: int = 42,
+               max_lines: int = 2) -> tuple[list[srt_export.SrtCue], dict[str, Any], list[str]]:
+    """(captions on the plan's timeline, captions.plan_captions report, warnings)."""
+    by_source, warnings = _plan_transcripts(plan, transcript_ids)
     cues, report = captions.plan_captions(
         plan, {k: transcripts.transcript_segments(d) for k, d in by_source.items()},
         max_chars_per_line=max_chars_per_line, max_lines=max_lines)
     missing = report["clips_without_transcript"]
     if 0 < len(missing) < len(plan.clips):
-        names = sorted({Path(plan.clips[i].source_path).name for i in missing})
-        warnings.append(f"{len(missing)} clip(s) have no transcript and get no captions "
-                        f"({', '.join(names)}); transcribe_audio them and pass transcript_ids")
+        warnings.append(_no_transcript_warning(plan, missing))
     if cues and not report["word_level"]:
         warnings.append("a transcript has no word timings, so its captions move per segment "
                         "and cuts inside a segment are not followed; transcribe_audio again "
@@ -4381,10 +4392,8 @@ def make_overlay(
     def work(_report):
         result = _write_reserved(out, reserved, lambda p: overlays.render(spec, p, ffmpeg))
         if place is not None:
-            result["placed"] = control.perform(lua_lib.snippet_append_clips([{
-                "path": result["path"], "in_seconds": 0.0, "duration_seconds": spec.frames / spec.fps,
-                "track": target_info["track"], "media": "video", "record_seconds": place.start_seconds}]),
-                None, channel, timeout=60.0)
+            result["placed"] = _place_overlay(result["path"], spec.frames / spec.fps,
+                                              target_info["track"], place, channel)
             result["next_step"] = "Look at it with timeline_frames over the overlay's time."
         else:
             result["next_step"] = ("Lay it over the edit with append_clips(clips=[{source: path, track: 2, "
@@ -4396,6 +4405,166 @@ def make_overlay(
     if job["status"] == "running":
         return _job_running(job, "drawing the overlay", "make_overlay")
     return {"status": "done", **job["result"]}
+
+
+def _place_overlay(path: str, seconds: float, track: int, place: OverlayPlace, channel: str) -> dict[str, Any]:
+    return control.perform(lua_lib.snippet_append_clips([{
+        "path": path, "in_seconds": 0.0, "duration_seconds": seconds,
+        "track": track, "media": "video", "record_seconds": place.start_seconds}]),
+        None, channel, timeout=60.0)
+
+
+def _spoken_words(plan_id: str | None, transcript_id: str | None, transcript_ids: list[str]) -> dict[str, Any]:
+    """What make_word_captions shows: the words at their timeline times, and the frame."""
+    plan, warnings = None, []
+    if plan_id:
+        plan = store.load_plan(plan_id)
+        errors = roughcut.validate_plan(plan)["errors"]
+        if errors:
+            raise ValueError("Fix these plan errors first (edit_plan): " + "; ".join(errors))
+        by_source, warnings = _plan_transcripts(plan, transcript_ids)
+        used = {captions.source_key(c.source_path) for c in plan.clips}
+        data = [d for path, d in by_source.items() if path in used]
+        if not data:
+            raise ValueError("No clip of this plan has a transcript. Run transcribe_audio on the sources "
+                             "and pass transcript_ids. " + " ".join(warnings))
+    else:
+        data = [transcripts.require_transcript(transcript_id)]
+    heard = {}
+    for d in data:
+        segments = transcripts.transcript_segments(d)
+        if any(s.text.strip() and not s.words for s in segments):
+            raise ValueError(f"The transcript of {Path(d['source_path']).name} has no word timings; run "
+                             "transcribe_audio on it again with word_timestamps=true.")
+        # Whisper starts the word after a pause too early: light it when the voice is back.
+        heard[d["source_path"]] = wordcut.heard(segments, transcripts.transcript_levels(d))
+    out: dict[str, Any] = {"warnings": warnings, "language": data[0].get("language")}
+    if plan:
+        pieces, missing = captions.timeline_pieces(plan, heard)
+        if missing:
+            warnings.append(_no_transcript_warning(plan, missing))
+        lay = fcpxml_export.layout(roughcut.plan_to_timeline_spec(plan))
+        out.update(pieces=pieces, seconds=lay.total_frames / plan.fps, until=lay.bounds[-1] / plan.fps,
+                   width=plan.width, height=plan.height, fps=plan.fps,
+                   source=plan.clips[0].source_path, title=plan.title)
+    else:
+        source = data[0]["source_path"]
+        info = analyzers.probe_media_cached(source)
+        w, h = (info.width or 0) // 2 * 2, (info.height or 0) // 2 * 2
+        if info.rotation % 180:   # an upright phone clip, stored lying down
+            w, h = h, w
+        out.update(pieces=[captions.Piece(w.start, w.end, w.text.strip())
+                           for s in heard[source] for w in s.words if w.text.strip()],
+                   seconds=info.duration_seconds, until=info.duration_seconds, width=w,
+                   height=h, fps=info.fps, source=source, title=Path(source).stem)
+    if not out["pieces"]:
+        raise ValueError("Nothing is said there; there are no captions to make.")
+    return out
+
+
+_WORD_CAPTIONS: dict[str, dict[str, Any]] = {}   # finished make_word_captions jobs, as _OVERLAYS
+
+
+@tool(WRITE_FILES, title="Make word-by-word captions")
+def make_word_captions(
+    plan_id: Annotated[str | None, Field(description="Captions for this plan's timeline; they follow its cut.")] = None,
+    transcript_id: Annotated[str | None, Field(description=(
+        "Instead of plan_id: a whole source file, at its own times."))] = None,
+    transcript_ids: Annotated[list[str] | None, Field(description="With plan_id, as in export_srt.")] = None,
+    style: Annotated[Literal["color", "box"], Field(description=(
+        "The spoken word: in the highlight color, or on a box of it."))] = "color",
+    color: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "Text [r, g, b], each 0-1. Default white."))] = None,
+    highlight: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "[r, g, b]. Default yellow; orange for the box."))] = None,
+    max_words: Annotated[int, Field(ge=1, le=12, description="Words on screen at once; 1 = one at a time.")] = 5,
+    max_lines: Annotated[int, Field(ge=1, le=3)] = 2,
+    uppercase: bool = False,
+    size: Annotated[float | None, Field(gt=0, le=0.5, description=(
+        "Font size as a fraction of the frame's shorter side. Default 0.075."))] = None,
+    position: Annotated[list[float] | None, Field(min_length=2, max_length=2, description=(
+        "Middle of the text, [x, y] in 0-1, origin bottom-left."))] = None,
+    font_path: Annotated[str | None, Field(description="A .ttf/.otf file; default a bold system font.")] = None,
+    width: Annotated[int | None, Field(ge=16, le=7680)] = None,
+    height: Annotated[int | None, Field(ge=16, le=4320)] = None,
+    fps: Annotated[float | None, Field(ge=1, le=120)] = None,
+    place: Annotated[OverlayPlace | None, Field(description=(
+        "Also lay it on the current timeline (live Resolve), where the plan or source starts; "
+        "size and fps then follow the timeline."))] = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Captions that highlight each word as it is spoken (Shorts / Reels style): a ProRes 4444 .mov with alpha.
+
+    Resolve's subtitle track cannot style one word, so this is a picture to lay over the
+    edit; for plain captions use add_subtitles, and not both at once. Needs word timings
+    (transcribe_audio records them). The file is as long as the plan or source and starts
+    with it. Drawing takes about as long as the video plays and 200 MB a minute at
+    1080p: on status='running' call again with the same arguments. The text cannot be
+    edited afterwards; after edit_plan make it again. Check the look with timeline_frames,
+    or with grab_frames on the file.
+    """
+    if (plan_id is None) == (transcript_id is None):
+        raise ValueError("Pass plan_id or transcript_id, one of them.")
+    if transcript_ids and not plan_id:
+        raise ValueError("transcript_ids goes with plan_id.")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("make_word_captions needs ffmpeg on PATH.")
+    said = _spoken_words(plan_id, transcript_id, list(transcript_ids or []))
+    # Known before asking Resolve: once a running job has placed its file, that track is taken.
+    key = "word-captions-" + hashlib.sha1(repr(
+        [said, style, color, highlight, max_words, max_lines, uppercase, size, position, font_path, width,
+         height, fps, place, out_path]).encode()).hexdigest()[:14]
+
+    def answer(job: dict[str, Any]) -> dict[str, Any]:
+        if job["status"] == "running":
+            return _job_running(job, "drawing the captions", "make_word_captions")
+        return {"status": "done", **job["result"]}
+
+    if _jobs.is_running(key):
+        return answer(_jobs.run(key, lambda _report: None, wait_seconds))
+    target_info: dict[str, Any] = {}
+    if place is not None:
+        target_info = control.perform(
+            lua_lib.snippet_overlay_target(place.start_seconds, said["seconds"], place.track), None, channel)
+        if not target_info.get("ok"):
+            return target_info   # failed, or manual (lua_code to paste): nothing rendered yet
+    spec = word_captions.Style(
+        width=width or int(target_info.get("width") or said["width"] or 1920),
+        height=height or int(target_info.get("height") or said["height"] or 1080),
+        fps=fps or float(target_info.get("fps") or said["fps"] or 30),
+        style=style, color=tuple(color) if color else (1.0, 1.0, 1.0),
+        highlight=tuple(highlight) if highlight else ((1.0, 0.85, 0.0) if style == "color" else (0.95, 0.35, 0.2)),
+        size=size, position=tuple(position) if position else None, max_words=max_words,
+        max_lines=max_lines, uppercase=uppercase, language=said["language"], font_path=font_path)
+    done_key = f"{key} {target_info.get('timeline')}"
+    done = _WORD_CAPTIONS.get(done_key)
+    if done is not None and Path(done["path"]).is_file():
+        return {"status": "done", **done}
+    cues = word_captions.make_cues(said["pieces"], spec, said["until"])
+    if out_path:
+        out, reserved = _explicit_output(out_path, overwrite), False
+    else:
+        out, reserved = _default_output(said["source"], f"{said['title']} word captions", ".mov"), True
+
+    def work(_report):
+        result = _write_reserved(out, reserved, lambda p: word_captions.render(
+            cues, spec, said["seconds"], p, ffmpeg))
+        result["warnings"] = said["warnings"]
+        if place is not None:
+            result["placed"] = _place_overlay(result["path"], result["frames"] / spec.fps,
+                                              target_info["track"], place, channel)
+            result["next_step"] = "Look at it with timeline_frames at a few spoken moments."
+        else:
+            result["next_step"] = ("Lay it over the edit with append_clips(clips=[{source: path, track: 2, "
+                                   "media: 'video', record_seconds: 0}]) (0: where the plan or source starts).")
+        _WORD_CAPTIONS[done_key] = result
+        return result
+
+    return answer(_jobs.run(key, work, wait_seconds))
 
 
 class FusionKey(BaseModel):
@@ -5171,6 +5340,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "manage_renders": _LUA_ONLY,
     "media_pool": _LUA_ONLY,
     "edit_media_pool": _LUA_ONLY,
+    "make_word_captions": _LUA_ONLY,   # only with place, like make_overlay
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],

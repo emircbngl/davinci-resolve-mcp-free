@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import platform
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -222,17 +222,17 @@ def _frames(s: Spec) -> Iterator[bytes]:
             yield frame.tobytes()
 
 
-def render(s: Spec, out: Path, ffmpeg: str = "ffmpeg", timeout: float = 900.0) -> dict:
-    """Write ``s`` to ``out`` as ProRes 4444 with alpha; returns what was written."""
-    s.check()
+def encode(frames: Iterable[bytes], width: int, height: int, fps: float, out: Path,
+           ffmpeg: str = "ffmpeg", timeout: float = 900.0) -> None:
+    """Write RGBA frames to ``out`` as ProRes 4444 with alpha."""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
-           "-s", f"{s.width}x{s.height}", "-framerate", f"{s.fps:g}", "-i", "-",
+           "-s", f"{width}x{height}", "-framerate", f"{fps:g}", "-i", "-",
            "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le", "-vendor", "apl0",
            "-f", "mov", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         try:
-            for frame in _frames(s):
+            for frame in frames:
                 proc.stdin.write(frame)
         except BrokenPipeError:
             pass   # ffmpeg stopped early: its error is read below
@@ -245,6 +245,12 @@ def render(s: Spec, out: Path, ffmpeg: str = "ffmpeg", timeout: float = 900.0) -
         raise
     if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
         raise RuntimeError(f"ffmpeg could not write the overlay: {err.strip()[-400:]}")
+
+
+def render(s: Spec, out: Path, ffmpeg: str = "ffmpeg", timeout: float = 900.0) -> dict:
+    """Write ``s`` to ``out`` as ProRes 4444 with alpha; returns what was written."""
+    s.check()
+    encode(_frames(s), s.width, s.height, s.fps, out, ffmpeg, timeout)
     return {"path": str(out), "kind": s.kind, "width": s.width, "height": s.height, "fps": s.fps,
             "duration_seconds": round(s.frames / s.fps, 3), "frames": s.frames,
             "codec": "ProRes 4444 with alpha"}

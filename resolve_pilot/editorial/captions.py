@@ -8,6 +8,7 @@ them at the clip's place on the timeline, using the exporter's own frame positio
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,33 +90,35 @@ def timeline_pieces(plan: RoughCutPlan, transcripts: dict[str, list[Segment]]) -
     return pieces, missing
 
 
-def cues_from_pieces(pieces: list[Piece], max_chars_per_line: int = 42, max_lines: int = 2,
-                     timeline_end: float | None = None) -> list[SrtCue]:
-    """Group words into cues. A new cue starts when the lines are full, after a sentence
-    (unless it flashed by in under MIN_CUE_SECONDS: then it shares a cue with the next),
-    at a pause once there is a line's worth (speech Whisper left unpunctuated), after
-    MAX_CUE_SECONDS and after a silence. Cues never overlap; one that is short for its
-    text is held longer when nothing follows right away."""
-    max_lines = max(1, max_lines)
+def _group(pieces: list[Piece], full: Callable[[list[Piece]], bool],
+           enough: Callable[[list[Piece]], bool],
+           sentence_min_chars: int = _SENTENCE_MIN_CHARS) -> list[list[Piece]]:
+    """Words into cues. A new cue starts when one more word would make this one ``full``,
+    after a sentence (unless it flashed by in under MIN_CUE_SECONDS: then it shares a cue
+    with the next), at a pause once there are ``enough`` words (speech Whisper left
+    unpunctuated), after MAX_CUE_SECONDS and after a silence."""
     groups: list[list[Piece]] = []
     for p in pieces:
         cur = groups[-1] if groups else None
         if cur:
-            text = " ".join(x.text for x in cur)
             gap = p.start - cur[-1].end
-            full = max_chars_per_line > 0 and len(
-                _wrap_words((text + " " + p.text).split(), max_chars_per_line)) > max_lines
-            sentence = (cur[-1].text.endswith(_SENTENCE_END) and len(text) >= _SENTENCE_MIN_CHARS
+            sentence = (cur[-1].text.endswith(_SENTENCE_END)
+                        and len(" ".join(x.text for x in cur)) >= sentence_min_chars
                         and p.start - cur[0].start >= MIN_CUE_SECONDS)
-            pause = gap >= _PAUSE_SECONDS and 0 < max_chars_per_line <= len(text)
+            pause = gap >= _PAUSE_SECONDS and enough(cur)
             too_long = p.end - cur[0].start > MAX_CUE_SECONDS
-            if full or sentence or pause or too_long or gap > _NEW_CUE_GAP_SECONDS:
+            if full([*cur, p]) or sentence or pause or too_long or gap > _NEW_CUE_GAP_SECONDS:
                 cur = None
         if cur is None:
             groups.append([p])
         else:
             cur.append(p)
-    cues = [SrtCue(g[0].start, g[-1].end, " ".join(x.text for x in g)) for g in groups]
+    return groups
+
+
+def _hold(cues: list[SrtCue], timeline_end: float | None) -> None:
+    """Set the cues' ends: never overlapping; one that is short for its text is held longer
+    when nothing follows right away."""
     for i, cue in enumerate(cues):
         limit = cues[i + 1].start if i + 1 < len(cues) else timeline_end
         readable = cue.start + max(MIN_CUE_SECONDS, len(cue.text) / _READING_CHARS_PER_SECOND)
@@ -126,7 +129,54 @@ def cues_from_pieces(pieces: list[Piece], max_chars_per_line: int = 42, max_line
             cue.end = limit
         else:
             cue.end = max(cue.end, min(limit, readable))
+
+
+def cues_from_pieces(pieces: list[Piece], max_chars_per_line: int = 42, max_lines: int = 2,
+                     timeline_end: float | None = None) -> list[SrtCue]:
+    """Group words into cues that fit the lines (see ``_group`` and ``_hold``)."""
+    max_lines = max(1, max_lines)
+
+    def text(ps: list[Piece]) -> str:
+        return " ".join(x.text for x in ps)
+
+    groups = _group(
+        pieces,
+        full=lambda ps: max_chars_per_line > 0 and len(
+            _wrap_words(text(ps).split(), max_chars_per_line)) > max_lines,
+        enough=lambda ps: 0 < max_chars_per_line <= len(text(ps)))
+    cues = [SrtCue(g[0].start, g[-1].end, text(g)) for g in groups]
+    _hold(cues, timeline_end)
     return wrap_cues([c for c in cues if c.end > c.start], max_chars_per_line, max_lines)
+
+
+@dataclass
+class WordCue:
+    """A caption on screen from ``start`` to ``end`` whose words are said one by one."""
+    start: float
+    end: float
+    words: list[Piece]
+
+
+def word_cues(pieces: list[Piece], max_words: int, fits: Callable[[list[str]], bool],
+              timeline_end: float | None = None) -> list[WordCue]:
+    """Short cues for captions that follow the voice: at most ``max_words`` words, and only
+    as many as ``fits`` says have room on screen. The words of a phrase are spread evenly
+    over its cues where that fits, so no cue is left with a last word alone."""
+    def full(ps: list[Piece]) -> bool:
+        return len(ps) > max_words or not fits([x.text for x in ps])
+
+    def enough(ps: list[Piece]) -> bool:
+        return len(ps) * 2 >= max_words
+
+    groups: list[list[Piece]] = []
+    for phrase in _group(pieces, lambda ps: False, enough, sentence_min_chars=0):
+        parts = _group(phrase, full, enough, sentence_min_chars=0)
+        n, size = len(parts), len(phrase)
+        even = [phrase[size * i // n:size * (i + 1) // n] for i in range(n)]
+        groups += parts if any(len(ps) > 1 and full(ps) for ps in even) else even
+    cues = [SrtCue(g[0].start, g[-1].end, " ".join(x.text for x in g)) for g in groups]
+    _hold(cues, timeline_end)
+    return [WordCue(c.start, c.end, g) for c, g in zip(cues, groups) if c.end > c.start]
 
 
 def plan_captions(plan: RoughCutPlan, transcripts: dict[str, list[Segment]],
