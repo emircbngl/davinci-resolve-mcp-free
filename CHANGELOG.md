@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+From a long video to Shorts. These four tools read transcripts and plans and make no calls to Resolve of their own.
+
+### Added
+- `find_shorts`: stretches of a long talk that stand on their own, made of whole sentences and ranked by wording and pauses, with what speaks for and against each. The chosen ones become plans, so previews, captions and the import work as for any rough cut.
+- `search_transcripts`: where something is said, across every transcribed file or a folder's, without regard to case, accents or endings.
+- `translate_captions`: numbered captions for the agent to translate, in batches; the SRT keeps the original times, or a plan's. Lines too long to read in their time are named.
+- `suggest_broll`: places for other footage in a rough cut or a talk: over jump cuts, where something is named, where one shot stands long.
+- The `resolve-shorts` workflow guide.
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.
