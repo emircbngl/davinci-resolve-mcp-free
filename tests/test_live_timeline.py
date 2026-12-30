@@ -484,6 +484,58 @@ def test_studio_twins_answer_in_the_same_shape(live_bridge, files, no_studio, mo
     assert _shape(st_rm) == _shape(lua_rm)
 
 
+def _in_a_row(path, seconds, count, **more):
+    """`count` clips of `seconds`, each asked to start where the one before it was asked to end."""
+    return lua.normalize_clips([{"path": path, "in_seconds": 1, "duration_seconds": seconds,
+                                 "record_seconds": round(i * seconds, 6), **more} for i in range(count)])
+
+
+def _append(channel, monkeypatch, rows, **options):
+    if channel == "lua":
+        return bridge.exec_lua(lua.snippet_append_clips(rows, new_timeline="Row", **options)).result
+    project = _Project()
+    monkeypatch.setattr(actions, "_current_project", lambda: project)
+    return actions.append_clips(rows, new_timeline="Row", **options)
+
+
+def _frames(out, item=0):
+    return [(c["items"][item]["start_frame"] - 86400, c["items"][item]["end_frame"] - 86400) for c in out["clips"]]
+
+
+# 25 fps footage on a 24 fps timeline. 0.28 s is 6.72 frames and lands as 7, 0.36 s is 8.64 and
+# lands as 9: by the clock the next one starts inside it. 0.44 s is 10.56, 0.52 s is 12.48 and
+# lands as 12: by the clock a frame stays empty.
+@needs_luajit
+@pytest.mark.parametrize("channel", ["lua", "studio"])
+@pytest.mark.parametrize("seconds, by_the_clock, moved", [
+    (0.28, [(0, 7), (7, 14), (13, 20)], [None, None, 1]),
+    (0.52, [(0, 12), (12, 24), (25, 37)], [None, None, -1])])
+def test_close_gaps_makes_clips_in_a_row_touch(live_bridge, files, no_studio, monkeypatch, channel,
+                                               seconds, by_the_clock, moved):
+    rows = _in_a_row(files["a.mov"], seconds, 3, media="video", track=2)
+    if channel == "studio":   # the fake overwrites nothing, so its frames show what was asked for
+        assert _frames(_append(channel, monkeypatch, rows)) == by_the_clock
+    out = _append(channel, monkeypatch, rows, close_gaps=True)
+    placed = _frames(out)
+    assert out["ok"] and [a[1] for a in placed[:-1]] == [b[0] for b in placed[1:]]
+    assert [c.get("moved_frames") for c in out["clips"]] == moved
+    assert not any("asked for" in w for c in out["clips"] for w in c.get("warnings", []))
+
+
+@needs_luajit
+@pytest.mark.parametrize("channel", ["lua", "studio"])
+def test_close_gaps_leaves_wanted_gaps_and_other_tracks_alone(live_bridge, files, no_studio, monkeypatch, channel):
+    def clip(at, track=1, media="video", seconds=0.52):
+        return {"path": files["a.mov"], "duration_seconds": seconds, "record_seconds": at, "track": track, "media": media}
+    rows = lua.normalize_clips([
+        clip(0), clip(0.52), clip(1.04, track=2),     # V2 has nothing before it
+        clip(1.08),                                    # one frame later than the end asked for: wanted
+        clip(0.52, media="audio"), clip(1.04, media="audio"),   # A1 has a row of its own: this one moves
+        clip(1.6, media="both")])                      # meets the picture's end, not the sound's
+    out = _append(channel, monkeypatch, rows, close_gaps=True)
+    assert out["ok"] and [c.get("moved_frames") for c in out["clips"]] == [None] * 5 + [-1, None]
+
+
 def test_studio_render_does_not_queue_when_resolve_refuses(monkeypatch):
     class Project:
         def __init__(self, preset_ok=True, settings_ok=True):

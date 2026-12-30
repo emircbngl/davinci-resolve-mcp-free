@@ -2918,6 +2918,7 @@ def snippet_append_clips(
     timeline: str | None = None,
     new_timeline: str | None = None,
     new_timeline_fps: float | None = None,
+    close_gaps: bool = False,
 ) -> str:
     """Append source ranges to a timeline (the current one, a named one, or a new empty one).
 
@@ -2926,6 +2927,10 @@ def snippet_append_clips(
     converted with the source clip's own fps; record_seconds (offset from the timeline
     start) with the timeline fps. Files not in the media pool are imported into the
     current bin. Returns the timeline items that actually landed.
+
+    close_gaps: a clip asked to start where the one before it on that track was asked to end
+    starts where that one really ended. A 30 fps range rarely fills whole frames of a 24 fps
+    timeline, so clips placed by seconds can otherwise lie a frame apart or cut each other.
     """
     rows = normalize_clips(clips)
     if timeline and new_timeline:
@@ -2990,6 +2995,7 @@ local fps = tonumber(timeline:GetSetting("timelineFrameRate")) or tonumber(proje
 local start = timeline:GetStartFrame()
 {_DESCRIBE_ITEM}local root = mp:GetRootFolder()
 local results, appended, failed, tracks_added = {{}}, 0, 0, {{}}
+local close_gaps, last = {to_lua(bool(close_gaps))}, {{}}   -- last: per track, the clip put there before this one
 local function ensure_track(kind, index)
   local n = timeline:GetTrackCount(kind) or 0
   while n < index do
@@ -3047,6 +3053,20 @@ for _, c in ipairs(clips) do
       if c.media == "video" then info.mediaType = 1 elseif c.media == "audio" then info.mediaType = 2 end
       if c.track then info.trackIndex = c.track end
       if c.record_seconds then info.recordFrame = start + round(c.record_seconds * fps) end
+      if close_gaps and c.record_seconds then
+        local meets, real_end = true, nil
+        for _, k in ipairs(kinds) do
+          local before = last[k .. (c.track or 1)]
+          if before then
+            meets = meets and math.abs(c.record_seconds - before.asked_end) * fps < 0.5
+            real_end = math.max(real_end or before.real_end, before.real_end)
+          end
+        end
+        if meets and real_end and real_end ~= info.recordFrame then
+          row.moved_frames = real_end - info.recordFrame
+          info.recordFrame = real_end
+        end
+      end
       local expected = round((en - s) / sfps * fps)
       row.requested = {{source_start_frame = s, source_end_frame = en, source_fps = sfps, track = c.track,
         media = c.media, record_frame = info.recordFrame, expected_duration_frames = expected}}
@@ -3070,6 +3090,14 @@ for _, c in ipairs(clips) do
           end
         end
         row.ok = true
+        local asked = c.out_seconds and en == round(c.out_seconds * sfps) and c.out_seconds - c.in_seconds
+          or (en - s) / sfps
+        for _, d in ipairs(row.items) do
+          if d.track_type then
+            last[d.track_type .. d.track_index] = c.record_seconds
+              and {{asked_end = c.record_seconds + asked, real_end = d.end_frame}} or nil
+          end
+        end
       end
     end
   end
