@@ -542,10 +542,29 @@ def snippet_insert_fusion_template(
                             duration_seconds, track, "local prepare\n")
 
 
+@_snippet
+def snippet_duplicate_title(track: int, index: int, start_seconds: float, to_track: int | None = None) -> str:
+    """Lay a copy of a title down at another time, on to_track or the lowest free track above V1."""
+    if int(track) < 1 or int(index) < 0:
+        raise ValueError("track is 1 or higher, index 0 or higher")
+    if not (math.isfinite(start_seconds) and start_seconds >= 0):
+        raise ValueError("start_seconds must be 0 or higher")
+    if to_track is not None and int(to_track) < 2:
+        raise ValueError("to_track must be 2 or higher; V1 holds the edit")
+    args = dict(source=[int(track), int(index)], start=float(start_seconds),
+                track=None if to_track is None else int(to_track), name="The title", kind="title")
+    copy = _script("duplicate_title", args, "-- resolve-pilot: duplicate_title\n", _TIMELINE_PREAMBLE,
+                   _TIMELINE_FPS, _CLIP_ITEMS)
+    return copy + "local prepare\n" + _lua_file("insert_fusion_template")
+
+
+def _lua_file(name: str) -> str:
+    return Path(__file__).with_name(f"{name}.lua").read_text(encoding="utf-8")
+
+
 def _script(name: str, args: dict[str, Any], *parts: str) -> str:
     """`<name>.lua` next to this file, after the shared parts it uses and its `args`."""
-    body = Path(__file__).with_name(f"{name}.lua").read_text(encoding="utf-8")
-    return "".join(parts) + f"local args = {to_lua(args)}\n" + body
+    return "".join(parts) + f"local args = {to_lua(args)}\n" + _lua_file(name)
 
 
 def _template_script(title: str, name: str, kind: str, start: float, duration: float | None,

@@ -609,6 +609,7 @@ end
 
 function Timeline:InsertFusionTitleIntoTimeline(name)
   if name == mock.missing_template then return nil end
+  local self_timeline = self
   local v1 = self.tracks.video[1]
   if not v1 or self:GetIsTrackLocked("video", 1) then return nil end
   local at, fps = playhead_frame(self)
@@ -650,6 +651,14 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
   function comp:GetToolList() return { tool, media_out, { Name = "TemplateSize", ID = "BezierSpline" } } end
   function comp:BezierSpline() return spline() end
   function comp:XYPath() return { ID = "XYPath", X = connected(spline()), Y = connected(spline()) } end
+  -- For a copied timeline: a composition of its own, with the values and the curves of this one.
+  function comp:copy()
+    local home = setmetatable({ start = 0, tracks = { video = { {} } } }, { __index = self_timeline })
+    local twin = home:InsertFusionTitleIntoTimeline(name).comp
+    for k, v in pairs(tool.inputs) do twin.tool.inputs[k] = v end
+    for k, v in pairs(wires) do twin.tool[k] = v end
+    return twin
+  end
   local title = Item.new(name, at, len)
   title.comp, title.track_type, title.track_index = comp, "video", 1
   out[#out + 1] = title
@@ -682,7 +691,7 @@ function Item:DecomposeInPlace()
     if it == self then
       local copy = Item.new(source.name, self.start, source.dur)
       copy.track_type, copy.track_index = self.track_type, self.track_index
-      copy.comp, copy.generator = source.comp, source.generator
+      copy.comp, copy.generator, copy.props = source.comp, source.generator, source.props
       track[i] = copy
       return true
     end
@@ -744,6 +753,8 @@ function Timeline:DuplicateTimeline(name)
       for j, it in ipairs(track) do
         local c = Item.new(it.name, it.start, it.dur, it.path, it.mpi)
         c.left, c.track_type, c.track_index = it.left, it.track_type, it.track_index
+        c.generator, c.enabled, c.comp = it.generator, it.enabled, it.comp and it.comp.copy and it.comp:copy()
+        for k, v in pairs(it.props or {}) do c.props[k] = v end
         copy.tracks[kind][i][j] = c
       end
     end
