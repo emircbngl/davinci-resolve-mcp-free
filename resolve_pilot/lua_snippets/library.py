@@ -1713,12 +1713,13 @@ def snippet_get_state(
     track_index: int = 1,
     include_markers: bool = False,
     max_clips: int = 200,
+    offset: int = 0,
 ) -> str:
     """Return project / timeline state as a table (pretty-printed in the Console)."""
     track_type = _pick(track_type, ("video", "audio", "subtitle"), "track type")
     return f"""-- resolve-pilot: get_state
 local include_clips, track_type, track_index = {to_lua(bool(include_clips))}, {to_lua(track_type)}, {int(track_index)}
-local include_markers, max_clips = {to_lua(bool(include_markers))}, {int(max_clips)}
+local include_markers, max_clips, offset = {to_lua(bool(include_markers))}, {int(max_clips)}, {int(offset)}
 {_CLIP_ITEMS}local function try(f, ...)
   if type(f) ~= "function" then return nil end
   local ok, v = pcall(f, ...)
@@ -1765,10 +1766,15 @@ if tl then
     cur.markers = list
   end
   if include_clips then
-    local items, transitions = clip_items(tl, track_type, track_index)
+    local items, transitions
+    if track_type == "subtitle" then
+      items, transitions = tl:GetItemListInTrack(track_type, track_index) or {{}}, 0
+    else
+      items, transitions = clip_items(tl, track_type, track_index)
+    end
     local clips = {{}}
-    for i, it in ipairs(items) do
-      if i > max_clips then break end
+    for i = offset + 1, math.min(#items, offset + max_clips) do
+      local it = items[i]
       local mpi = try(it.GetMediaPoolItem, it)
       clips[#clips + 1] = {{index = i - 1, name = it:GetName(),
         start_seconds = (it:GetStart() - start_frame) / fps, duration_seconds = it:GetDuration() / fps,
@@ -1777,7 +1783,9 @@ if tl then
         source_path = mpi and try(mpi.GetClipProperty, mpi, "File Path") or nil}}
     end
     cur.track = track_type .. " " .. track_index
-    cur.clip_count = #items
+    cur.clip_count, cur.offset, cur.returned = #items, offset, #clips
+    cur.truncated = offset + #clips < #items
+    if cur.truncated then cur.next_offset = offset + #clips end
     cur.transition_count = transitions
     cur.clips = clips
   end
