@@ -41,6 +41,10 @@ Each `import_timeline` creates a *new* timeline. To change the open one:
 - **Speed and fades** (21.2+): `set_clip_properties(indices=[3], speed_percent=200)` plays the same part faster and leaves a gap; `ripple=true` closes it on every unlocked track and cuts what lies across (`others_cut`), so lock a music track first. `fade_in_seconds` / `fade_out_seconds` work on picture and sound.
 - **Move** (21.1.2+): `move_clips(indices=[3], start_seconds=42, to_track=2)`, linked sound included. Resolve would overwrite what is there; the tool refuses with `occupied_by`.
 - **Make room / close a gap** (21.1.2+): `ripple_shift(from_seconds=42, by_seconds=3)` moves every clip from there on, on all video and audio tracks. Markers and captions stay where they are.
+- **Link and compound**: `group_clips(action="link", clips=["V1:0", "A2:0"])`, `action="unlink"`, or `action="compound", name="Intro"`, which has no undo by script: `checkpoint` first.
+- **Takes**: `clip_takes(index=3, action="add", source="/abs/take2.mov", in_seconds=4)` keeps another take in the same place, `action="select", take=2` switches, `action="finalize"` keeps only the selected one.
+- **In and out marks**: `mark_in_out()` reads the range the user marked; pass it to `queue_render(start_seconds=..., end_seconds=...)`.
+- **Several shapes at once**: `render_versions(recipe="web")` queues 16:9, 9:16 and 1:1. Look at the copies with `timeline_frames` before rendering. `manage_renders(action="clear")` takes finished jobs out of the queue.
 - **Effects** (21.1.2+): `clip_effects(action="available", effect="blur")`, then `action="add"`. They keep their default settings.
 - **Silence**: never call `RippleDeleteSilence`; on Free it deletes the whole clip. Cut silence in the plan (`scan_speech`, `plan_from_transcript`).
 - **Check the result**: every appended clip comes back with the items that landed (`track`, `start_seconds`, `end_seconds`, `duration_frames`) and `warnings` where Resolve did something other than asked (length off by a frame, another position or track). Then `timeline_frames` to look at it.

@@ -43,6 +43,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -2992,6 +2993,65 @@ def ripple_shift(
         lua_lib.snippet_ripple_shift(from_seconds, by_seconds, tracks, linked), None, channel, timeout=55.0)
 
 
+@tool(DESTRUCTIVE, title="Group clips: link, unlink, compound")
+def group_clips(
+    action: Literal["link", "unlink", "compound"],
+    clips: Annotated[list[str], Field(min_length=1, description=(
+        "Track and 0-based index as get_resolve_state(include_clips=true) lists them, e.g. "
+        "['V1:0', 'A1:0']."))],
+    name: Annotated[str | None, Field(description="compound: its name.")] = None,
+    linked: Annotated[bool, Field(description="compound: take the linked sound / picture along.")] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Link clips so they are edited together, take links apart, or wrap clips in one compound
+    clip. No call here undoes a compound: checkpoint first. Indices change afterwards.
+
+    unlink takes a clip's whole link apart, so naming its picture is enough. compound refuses
+    when other clips lie between the chosen ones on their tracks (`in_between`).
+    """
+    return control.perform(lua_lib.snippet_group_clips(action, clips, name, linked), None, channel)
+
+
+@tool(DESTRUCTIVE, title="Alternative takes of a clip")
+def clip_takes(
+    index: Annotated[int, Field(ge=0, description="0-based clip index on the track.")],
+    track: Annotated[int, Field(ge=1)] = 1,
+    action: Literal["list", "add", "select", "delete", "finalize"] = "list",
+    source: Annotated[str | None, Field(description="add: absolute path of the other take.")] = None,
+    media_pool_id: Annotated[str | None, Field(description="add: instead of source.")] = None,
+    in_seconds: Annotated[float, Field(ge=0, description="add: where the take starts in its file.")] = 0.0,
+    out_seconds: Annotated[float | None, Field(gt=0, description="add: default as long as the clip.")] = None,
+    take: Annotated[int | None, Field(ge=1, description="select / delete: number from list, from 1.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Keep several takes of one shot in the same place of the edit and switch between them.
+    finalize drops all but the selected take: confirm with the user first.
+
+    `selected_take` says which one is in the edit after the call, `was` that the clip's length
+    changed, `others_changed` that other clips did. Look at it with timeline_frames.
+    """
+    full = _existing_file(source) if source else None
+    return control.perform(
+        lua_lib.snippet_clip_takes(index, track, action, full, media_pool_id, in_seconds, out_seconds, take),
+        None, channel)
+
+
+@tool(EDIT_RESOLVE, title="In and out marks")
+def mark_in_out(
+    action: Literal["get", "set", "clear"] = "get",
+    start_seconds: Annotated[float | None, Field(ge=0, description="In mark, from the timeline start.")] = None,
+    end_seconds: Annotated[float | None, Field(gt=0, description="Out mark; the range ends here.")] = None,
+    kind: Literal["all", "video", "audio"] = "all",
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Read, set or clear the timeline's in and out marks, e.g. a range the user marked in
+    Resolve. To render it, pass its in_seconds / out_seconds to queue_render.
+
+    A side left out of set keeps its mark, or the timeline's own start / end.
+    """
+    return control.perform(lua_lib.snippet_mark_in_out(action, start_seconds, end_seconds, kind), None, channel)
+
+
 class TrackChange(BaseModel):
     track_type: Literal["video", "audio", "subtitle"]
     index: int = Field(ge=1, description="Track number (V1 / A1 = 1).")
@@ -3189,6 +3249,66 @@ def queue_render(
         (lambda: _studio().render_current_timeline(preset, target_dir, custom_name, start)) if simple else None,
         channel,
     )
+
+
+_VERSION_FILE = re.compile(r"_(16x9|9x16|4x5|1x1)(_\d+)?$", re.I)
+
+
+def _rendered_stems(target_dir: str, recipe: str, own: bool) -> list[str]:
+    """Names in target_dir a new render could write over. Without the timeline's own shape in
+    the request only names ending like a version (cut_9x16) matter: Lua text stays short."""
+    ext = "." + lua_lib.RENDER_RECIPES[recipe]["format"]
+    folder = Path(target_dir).expanduser()
+    files = folder.iterdir() if folder.is_dir() else ()
+    # macOS can hand names back decomposed; the timeline's name comes composed.
+    stems = (unicodedata.normalize("NFC", f.stem) for f in files if f.suffix.lower() == ext)
+    return sorted(x for x in stems if own or _VERSION_FILE.search(x))
+
+
+@tool(EDIT_RESOLVE, title="Render versions (16:9, 9:16, 1:1)")
+def render_versions(
+    aspects: Annotated[list[Literal[(*lua_lib.ASPECTS, "timeline")]] | None, Field(  # type: ignore[valid-type]
+        min_length=1, description="Default 16:9, 9:16 and 1:1. timeline = its own shape.")] = None,
+    recipe: Annotated[Literal[tuple(lua_lib.RENDER_RECIPES)], Field(description=(  # type: ignore[valid-type]
+        "web: H.264, 1080 short side. web-4k: 2160. review: 720. master: ProRes 422 HQ, timeline size."))] = "web",
+    target_dir: str = "~/Desktop/Renders",
+    name: Annotated[str | None, Field(description="File name start; default the timeline's name.")] = None,
+    fill: Annotated[bool, Field(description="Centre-crop into the new shape; false = black bars.")] = True,
+    start: Annotated[bool, Field(description="Start rendering right away (then render_status).")] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Queue the current timeline in several picture shapes with one call. A shape it does not have
+    gets a copy of the timeline ('Cut 9x16'); an existing copy is used as it is (`reused`), so
+    later edits are missing there. Every call adds jobs: check render_status before retrying.
+
+    Crops are centred. For care, call it with start=false, look at each copy with
+    timeline_frames, reframe with set_clip_properties, redo the titles in `recheck_graphics`,
+    then render those jobs. To renew a copy, rename or delete it first. Files that exist
+    are not written over: the new name gets a number. The open timeline stays the current one.
+    """
+    taken = _rendered_stems(target_dir, recipe, "timeline" in (aspects or []))
+    return control.perform(
+        lua_lib.snippet_render_versions(aspects, recipe, target_dir, name, fill, start, taken),
+        None, channel, timeout=55.0)
+
+
+@tool(DESTRUCTIVE, title="Render queue and presets")
+def manage_renders(
+    action: Annotated[Literal["presets", "save_preset", "delete", "clear", "stop"], Field(description=(
+        "presets: Resolve's own and the recipes of render_versions. save_preset: keep the current "
+        "Deliver settings as name."))] = "presets",
+    job_ids: Annotated[list[str] | None, Field(description="delete: ids from render_status.")] = None,
+    which: Annotated[Literal["finished", "all"], Field(description=(
+        "clear: only done, failed and cancelled jobs, or every one."))] = "finished",
+    name: Annotated[str | None, Field(description="save_preset: a new name.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List or save render presets, take jobs out of the render queue, or stop rendering. The
+    queue may hold the user's own jobs: confirm before delete, which='all' or stop.
+
+    Rendered files stay on disk. Nothing is removed while Resolve renders.
+    """
+    return control.perform(lua_lib.snippet_manage_renders(action, job_ids, which, name), None, channel)
 
 
 @tool(_hints(read_only=False, idempotent=True), title="Open page")
@@ -4302,6 +4422,11 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "clip_effects": _LUA_ONLY,
     "move_clips": _LUA_ONLY,
     "ripple_shift": _LUA_ONLY,
+    "group_clips": _LUA_ONLY,
+    "clip_takes": _LUA_ONLY,
+    "mark_in_out": _LUA_ONLY,
+    "render_versions": _LUA_ONLY,
+    "manage_renders": _LUA_ONLY,
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
