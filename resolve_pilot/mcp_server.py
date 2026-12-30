@@ -8,6 +8,7 @@ Tool groups:
 - analyze:  scan_folder, probe_media, detect_scenes, detect_beats, transcribe_audio, analyze_quality
 - see:      grab_frames, scene_frames, read_video, screenshot_resolve (macOS)
 - plan:     plan_from_transcript, plan_from_scenes, create_plan, get_plan, edit_plan
+- smart:    find_shorts, search_transcripts, translate_captions, suggest_broll
 - export:   export_fcpxml, export_srt, render_preview
 - files:    sync_audio, clean_audio, stabilize_clip, fill_frame, match_color, make_proxies,
             convert_subtitles, check_delivery (ffmpeg only, no Resolve)
@@ -72,7 +73,7 @@ from resolve_pilot.analyzers import sync as sound_sync
 from resolve_pilot.analyzers import thumbnails as thumbs
 from resolve_pilot._paths import state_dir
 from resolve_pilot.editorial import ops as plan_ops
-from resolve_pilot.editorial import captions, review, wordcut
+from resolve_pilot.editorial import broll, captions, review, shorts, transcript_search, translation, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
 from resolve_pilot.editorial import roughcut, store, subtitles
 from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays
@@ -1744,6 +1745,342 @@ def edit_plan(
 
 
 # ────────────────────────────────────────────────────────────────────────────
+# Smart editing: Shorts, transcript search, translated captions, B-roll
+# ────────────────────────────────────────────────────────────────────────────
+
+Overwrite = Annotated[bool, Field(description="Replace out_path if it already exists.")]
+
+
+class ShortIn(BaseModel):
+    from_word: str = Field(description="First word: 'segment.word' ('12.3'), or 'segment' for its start.")
+    to_word: str = Field(description="Last word, included.")
+    title: str | None = Field(None, description="Default: the first words said.")
+    drop_words: list[str] = Field(default_factory=list, description=(
+        "Words to leave out inside it, as in plan_from_transcript."))
+
+
+@tool(WRITE_FILES, title="Find and cut Shorts")
+def find_shorts(
+    transcript_id: Annotated[str, Field(description="From transcribe_audio, with word timings.")],
+    make: Annotated[list[ShortIn] | None, Field(min_length=1, max_length=20, description=(
+        "Omit to list candidates. Then pass the ones to cut, with your own first and last "
+        "words where a better hook or ending is near."))] = None,
+    min_seconds: Annotated[float, Field(ge=3, le=600, description="Shortest candidate.")] = 15.0,
+    max_seconds: Annotated[float, Field(ge=5, le=600, description="Longest candidate.")] = 60.0,
+    count: Annotated[int, Field(ge=1, le=30, description="Candidates to list.")] = 8,
+    max_pause_seconds: Annotated[float | None, Field(ge=0, le=10, description=(
+        "With make: shorten longer pauses to this. null leaves them."))] = 0.5,
+    aspect: Annotated[Literal["source", "9:16", "4:5", "1:1"], Field(description=(
+        "With make: the plan's frame. 'source' suits make_format_version, which crops to fill; "
+        "the others show the whole picture inside the new frame, with bars."))] = "source",
+) -> dict[str, Any]:
+    """Turn a long talk into Shorts: list stretches that stand on their own, then cut the chosen
+    ones into plans. Candidates are ranked by wording and pauses, so read the text and decide.
+
+    First call: `candidates`, best first, each with whole sentences, `from_word` / `to_word`,
+    the full `text`, and what speaks `for` and `against` it. The score knows the shape of the
+    speech, not its meaning. Choose what is surprising, useful or moving without the rest of
+    the talk, and move the edges if the hook comes a sentence later.
+
+    Second call with `make`: one plan per Short (`plan_id`), cut like plan_from_transcript,
+    with its transcript remembered. Watch each with render_preview. Then export_fcpxml,
+    import_timeline(plan_id=...), make_format_version(aspect='9:16') and
+    add_subtitles(plan_id=..., max_chars_per_line=32). The resolve-shorts guide has the
+    whole way.
+    """
+    data = transcripts.require_transcript(transcript_id)
+    segs = transcripts.transcript_segments(data)
+    levels = transcripts.transcript_levels(data)
+    if not make:
+        found = shorts.find(segs, levels, data.get("language"), min_seconds, max_seconds, count)
+        out: dict[str, Any] = {"transcript_id": transcript_id, "source_path": data["source_path"],
+                               "candidate_count": len(found), "candidates": found}
+        notes = []
+        if not any(s.words for s in segs):
+            notes.append("No word timings: candidates start and end with whole segments. Run "
+                         "transcribe_audio with word_timestamps=true for exact ones.")
+        if not found:
+            notes.append(f"No run of whole sentences is {min_seconds:g}-{max_seconds:g} s long. "
+                         "Try other lengths, or pass your own from_word / to_word in make.")
+        if notes:
+            out["note"] = " ".join(notes)
+        if found:
+            out["next_step"] = ("Read the texts, choose, and call find_shorts again with make="
+                                "[{from_word, to_word, title}].")
+        return out
+
+    # Check every range before the first plan is stored.
+    ranges = [shorts.word_range(segs, s.from_word, s.to_word) for s in make]
+    plans = []
+    for pick, (indices, drop) in zip(make, ranges):
+        plan, report = roughcut.transcript_cut(
+            data["source_path"], segs, title=pick.title or "Short", segment_indices=indices,
+            levels=levels, drop_words=drop + pick.drop_words, max_pause_seconds=max_pause_seconds)
+        if not plan.clips:
+            raise ValueError(f"Nothing is left of {pick.from_word}-{pick.to_word} to cut.")
+        if not pick.title:
+            plan.title = _clip_text(" ".join(c.rationale.partition(": ")[2] for c in plan.clips), 40)
+        if aspect != "source":
+            plan.width, plan.height = lua_lib.ASPECTS[aspect]
+        plan.transcript_ids[plan.clips[0].source_path] = transcript_id
+        plans.append((plan, report))
+    made = []
+    for plan, report in plans:
+        pid = store.save_plan(plan)
+        row = {"plan_id": pid, "title": plan.title, "seconds": _r(plan.total_seconds, 1),
+               "start": _r(plan.clips[0].in_seconds), "end": _r(plan.clips[-1].out_seconds),
+               "clips": len(plan.clips), "cut_report": report}
+        checked = roughcut.validate_plan(plan)
+        row.update({k: v for k, v in checked.items() if v})
+        made.append(row)
+    return {"transcript_id": transcript_id, "shorts": made, "next_step": (
+        "render_preview(plan_id) to watch each one. In Resolve, per Short: export_fcpxml, "
+        "import_timeline(plan_id=...), make_format_version('9:16') if the frame is still wide, "
+        "add_subtitles(plan_id=..., max_chars_per_line=32), queue_render.")}
+
+
+@tool(READ, title="Search what was said")
+def search_transcripts(
+    queries: Annotated[list[str], Field(min_length=1, max_length=20, description=(
+        "Words or phrases. Add synonyms, other forms and other languages as further entries."))],
+    folder: Annotated[str | None, Field(description=(
+        "Only files in this folder, subfolders included. Default: everything transcribed here."))] = None,
+    whole_words: Annotated[bool, Field(description=(
+        "Default: 'camera' also finds 'cameras' (from four letters on)."))] = False,
+    limit: Annotated[int, Field(ge=1, le=500)] = 50,
+) -> dict[str, Any]:
+    """Find where something is said, in every stored transcript or a folder's: file, time and words.
+
+    Case, accents and punctuation do not matter. `match: "phrase"` has the words in a row,
+    "near" has all of them close together. `words` ('12.3 to 12.5') and `segments` go into
+    plan_from_transcript, `start` / `end` into append_clips or grab_frames. Only files that
+    transcribe_audio or scan_folder(transcribe=true) has read can be searched:
+    `not_transcribed` names the others directly in `folder`.
+    """
+    unusable = [q for q in queries if not transcript_search.tokens(q)]
+    if unusable:
+        raise ValueError(f"Nothing to search for in {unusable}: a query needs letters or digits.")
+    root = None
+    if folder:
+        root = Path(folder).expanduser().resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"Not a folder: {root}")
+    stored = transcript_search.stored(root)
+    hits: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    for data in stored:
+        found = transcript_search.search(data, queries, whole_words)
+        if not found:
+            continue
+        row = {"path": data["source_path"], "transcript_id": data["transcript_id"], "hits": len(found)}
+        if not Path(data["source_path"]).exists():
+            row["file_missing"] = True
+        hits += [{"file": len(files), **h, "text": _clip_text(h["text"], 300)} for h in found]
+        files.append(row)
+    hits.sort(key=lambda h: h["match"] != "phrase")  # stable: file and time order stay
+    out: dict[str, Any] = {"searched_files": len(stored), "hit_count": len(hits), "files": files,
+                           "hits": hits[:limit]}
+    if len(hits) > limit:
+        out["more_hits"] = len(hits) - limit
+    quiet = [q for q in queries if not any(h["query"] == q for h in hits)]
+    if quiet:
+        out["queries_without_hits"] = quiet
+    if root is not None:
+        known = {d["source_path"] for d in stored}
+        out["not_transcribed"] = [p.name for p in sorted(root.iterdir())
+                                  if p.suffix.lower() in _MEDIA_SUFFIXES and not p.name.startswith(".")
+                                  and p.is_file() and str(p.resolve()) not in known]
+    if not stored:
+        out["note"] = ("No transcripts" + (" for this folder" if root else "") + " yet: run "
+                       "scan_folder(folder, transcribe=true) or transcribe_audio(path) first.")
+    return out
+
+
+class TranslatedLine(BaseModel):
+    index: int = Field(ge=0, description="The caption's number.")
+    text: str = Field(description="Its translation; empty leaves the caption out.")
+
+
+@tool(WRITE_FILES, title="Translate captions")
+def translate_captions(
+    language: Annotated[str | None, Field(description="To start: the language to translate into, e.g. 'en', 'tr', 'pt-BR'.")] = None,
+    transcript_id: Annotated[str | None, Field(description="To start: captions on the source's own times.")] = None,
+    plan_id: Annotated[str | None, Field(description="To start, instead: captions that follow this plan's cut.")] = None,
+    draft_id: Annotated[str | None, Field(description="To go on: from the first call.")] = None,
+    lines: Annotated[list[TranslatedLine] | None, Field(description=(
+        "With draft_id: your translations, in as many calls as you like."))] = None,
+    offset: Annotated[int, Field(ge=0, description="First caption to list.")] = 0,
+    limit: Annotated[int, Field(ge=1, le=500, description="Captions to list.")] = 150,
+    out_path: Annotated[str | None, Field(description=(
+        "The SRT. Default: next to the source, with the language in its name, numbered so it "
+        "never replaces a file."))] = None,
+    overwrite: Overwrite = False,
+    max_chars_per_line: Annotated[int, Field(ge=0, description="0 = no wrapping; about 32 for vertical video.")] = 42,
+    max_lines: Annotated[int, Field(ge=1, le=3)] = 2,
+) -> dict[str, Any]:
+    """Subtitles in another language: this lists numbered captions, you translate them, and it writes
+    the SRT on the original times once none is missing.
+
+    1. language with transcript_id or plan_id returns `draft_id` and `captions` as
+       "[i] start-end (max N) text"; N is how many characters can be read in that time. Page
+       with draft_id and offset.
+    2. draft_id with lines=[{index, text}, ...]. A sentence can run over several captions:
+       translate the sentence, then divide it over the same numbers. A number sent again
+       replaces the earlier text.
+    When every caption has a translation the file is written: `path` goes into
+    add_subtitles(srt_path=...). `too_fast` lists lines nobody can read in time: shorten
+    them and send them again (with out_path and overwrite=true to replace the file).
+    """
+    if draft_id:
+        if transcript_id or plan_id or language:
+            raise ValueError("draft_id already knows its captions and language: leave out language, "
+                             "transcript_id and plan_id.")
+        draft = translation.add_lines(draft_id, [(x.index, x.text) for x in lines]) if lines \
+            else translation.load(draft_id)
+    else:
+        if lines:
+            raise ValueError("lines need the draft_id of the captions they translate: call once "
+                             "without lines first.")
+        if (transcript_id is None) == (plan_id is None):
+            raise ValueError("Pass transcript_id or plan_id (one of them), or a draft_id.")
+        if not language:
+            raise ValueError("Pass language: the one to translate into, e.g. 'en'.")
+        translation.check_language(language)
+        warnings: list[str] = []
+        if plan_id:
+            plan = store.load_plan(plan_id)
+            cues, _, warnings = _plan_cues(plan, [])
+            source = {"plan_id": plan_id, "title": plan.title,
+                      "path": plan.clips[0].source_path if plan.clips else None}
+        else:
+            data = transcripts.require_transcript(transcript_id)
+            cues = translation.transcript_cues(transcripts.transcript_segments(data))
+            source = {"transcript_id": transcript_id, "title": Path(data["source_path"]).stem,
+                      "path": data["source_path"]}
+        if not cues:
+            raise ValueError("There are no captions to translate. " + " ".join(warnings))
+        draft = translation.start(source, language, cues)
+        if warnings:
+            draft = {**draft, "warnings": warnings}
+
+    left = translation.missing(draft)
+    total = len(draft["cues"])
+    out: dict[str, Any] = {"draft_id": draft["draft_id"], "language": draft["language"],
+                           "caption_count": total, "translated": total - len(left)}
+    warnings = list(draft.get("warnings", []))
+    if (pid := draft["source"].get("plan_id")) and draft_id:
+        try:
+            now, _, _ = _plan_cues(store.load_plan(pid), [])
+            if not translation.same_captions(draft, now):
+                warnings.append("The plan has changed since this translation was started, so its times "
+                                "are the old ones. Start again with plan_id.")
+        except ValueError as e:
+            warnings.append(str(e))
+    if warnings:
+        out["warnings"] = warnings
+    if not lines and (left or not draft_id):
+        out["captions"] = translation.numbered(draft, offset, limit)
+        if offset + limit < total:
+            out["next_offset"] = offset + limit
+    if left:
+        out["missing"] = translation.ranges(left)
+        return out
+    if not lines and not draft_id:
+        return {**out, "note": "Already translated: call with draft_id to write the file."}
+    cues, fast = translation.translated_cues(draft, max_chars_per_line, max_lines)
+    if not cues:
+        raise ValueError("Every translation is empty, so there is nothing to write.")
+    if out_path:
+        target, reserved = _explicit_output(out_path, overwrite), False
+    else:
+        source = draft["source"]
+        target = _default_output(source["path"], source["title"], f".{draft['language']}.srt")
+        reserved = True
+    out.update(_srt_result(cues, target, reserved))
+    if fast:
+        out["too_fast"] = fast[:30]
+        if len(fast) > 30:
+            out["more_too_fast"] = len(fast) - 30
+    out["next_step"] = "add_subtitles(srt_path=path) puts them on the current timeline."
+    return out
+
+
+@tool(READ, title="Suggest B-roll places")
+def suggest_broll(
+    plan_id: Annotated[str | None, Field(description="A rough cut: places in timeline seconds, jump cuts covered first.")] = None,
+    transcript_id: Annotated[str | None, Field(description="Or an uncut talk: places in the file's own seconds.")] = None,
+    per_minute: Annotated[float, Field(gt=0, le=20, description="How many places a minute.")] = 4.0,
+    min_seconds: Annotated[float, Field(ge=0.5, le=30)] = 2.0,
+    max_seconds: Annotated[float, Field(ge=1, le=60)] = 5.0,
+    intro_seconds: Annotated[float, Field(ge=0, le=60, description="Keep the speaker on screen this long at the start.")] = 3.0,
+) -> dict[str, Any]:
+    """Where other footage would help in a talk: over jump cuts, where something is named that
+    could be shown, and where one shot stands too long. You choose what to show there.
+
+    Each place has `start`, `end`, the `text` spoken under it and the `reasons`. Pick footage
+    that shows what is said: scan_folder lists files, scene_frames shows them,
+    search_transcripts finds what was said in them. Lay it over the speech with `place_with`:
+    append_clips, video only, on track 2, so the voice goes on underneath. Clips of the plan
+    whose source has no transcript count as B-roll already and are left alone.
+    """
+    if (plan_id is None) == (transcript_id is None):
+        raise ValueError("Pass plan_id or transcript_id (one of them).")
+    warnings: list[str] = []
+    jumps: list[float] = []
+    clear: list[tuple[float, float]] = []
+    if plan_id:
+        plan = store.load_plan(plan_id)
+        errors = roughcut.validate_plan(plan)["errors"]
+        if errors:
+            raise ValueError("Fix these plan errors first (edit_plan): " + "; ".join(errors))
+        by_source, language = {}, None
+        for path, tid in plan.transcript_ids.items():
+            data = transcripts.load_transcript(tid)
+            if data is None:
+                warnings.append(f"transcript {tid} of {Path(path).name} is no longer stored; "
+                                "run transcribe_audio on it again")
+                continue
+            by_source[path] = transcripts.transcript_segments(data)
+            language = language or data.get("language")
+        pieces, silent = captions.timeline_pieces(plan, by_source)
+        clear = broll.clip_ranges(plan, silent)
+        jumps = [j for j in broll.jump_cuts(plan) if not any(a <= j <= b for a, b in clear)]
+        times = "timeline"
+    else:
+        data = transcripts.require_transcript(transcript_id)
+        language = data.get("language")
+        pieces = [captions.Piece(u.start, u.end, u.text.strip())
+                  for s in transcripts.transcript_segments(data) for u in (s.words or [s])
+                  if u.text.strip()]
+        times = "source"
+    if not pieces:
+        raise ValueError("Nothing is said here that a transcript knows of. "
+                         + ("Use a plan from plan_from_transcript. " if plan_id else "")
+                         + " ".join(warnings))
+    slots = broll.suggest(pieces, jumps, clear, per_minute, min_seconds, max_seconds, intro_seconds,
+                          language=language)
+    out: dict[str, Any] = {
+        "times": times, "place_count": len(slots),
+        "places": [{"start": _r(s.start), "end": _r(s.end), "seconds": _r(s.end - s.start, 2),
+                    "text": s.text, "reasons": s.reasons} for s in slots]}
+    if plan_id:
+        out["jump_cuts"] = [_r(j) for j in jumps]
+        bare = [_r(j) for j in jumps if not any(s.start < j < s.end for s in slots)]
+        if bare:
+            out["jump_cuts_not_covered"] = bare
+    if slots and plan_id:
+        out["place_with"] = {"tool": "append_clips", "clips": [
+            {"source": "<file>", "in_seconds": 0, "duration_seconds": _r(slots[0].end - slots[0].start),
+             "track": 2, "media": "video", "record_seconds": _r(slots[0].start)}]}
+    elif slots:
+        out["note"] = ("These are the file's own seconds. Cut first (plan_from_transcript) and ask "
+                       "again with plan_id for places on the timeline.")
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
+# ────────────────────────────────────────────────────────────────────────────
 # Export
 # ────────────────────────────────────────────────────────────────────────────
 
@@ -1795,7 +2132,6 @@ def _write_reserved(target: Path, reserved: bool, write) -> Path:
 OutPath = Annotated[str | None, Field(description=(
     "Where to write. Omit for a default next to the source, numbered so it never replaces "
     "an existing file."))]
-Overwrite = Annotated[bool, Field(description="Replace out_path if it already exists.")]
 
 
 _MIXES: dict[str, dict[str, Any]] = {}   # finished mix_audio jobs, so a repeated call is not a new file

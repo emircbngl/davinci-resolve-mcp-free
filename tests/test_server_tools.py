@@ -42,6 +42,8 @@ EXPECTED_TOOLS = {
     "thumbnail_candidates",
     # plan
     "plan_from_transcript", "plan_from_scenes", "create_plan", "get_plan", "edit_plan",
+    # smart editing
+    "find_shorts", "search_transcripts", "translate_captions", "suggest_broll",
     # export
     "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio", "make_overlay", "animate_clip", "keyframe_fusion",
     # files made with ffmpeg alone
