@@ -807,6 +807,19 @@ def _start_console(out: dict[str, Any], deadline: float) -> dict[str, Any]:
     return out
 
 
+@tool(EDIT_RESOLVE, title="Reset Resolve's Console")
+def reset_console() -> dict[str, Any]:
+    """Close Resolve's Console window, open it again and check that Lua answers (macOS).
+    For a Console that keeps failing although Resolve is not busy. Its output and a line typed
+    but not run are lost, and code that is still running is not stopped.
+
+    Check get_resolve_state first. The project is not touched. Resolve may come to the front for a moment.
+    """
+    reply = console.reset()
+    return {"ok": reply.ok and reply.result == 1, "channel": "console",
+            "answered_in_seconds": reply.elapsed_seconds}
+
+
 # ────────────────────────────────────────────────────────────────────────────
 # Media analysis
 # ────────────────────────────────────────────────────────────────────────────
@@ -3865,6 +3878,7 @@ _LUA_ONLY = ["bridge", "console", "manual"]  # no Studio Python path
 # Tools with a `channel` parameter default to _LIVE; tools without one need no Resolve.
 _TOOL_CHANNELS: dict[str, list[str]] = {
     "run_lua": ["bridge", "console"],
+    "reset_console": ["console"],
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
@@ -3888,7 +3902,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "menu_pick": ["macos_ui"],
     "open_ai_feature": ["macos_ui"],
 }
-_MACOS_ONLY = {"screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
+_MACOS_ONLY = {"reset_console", "screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
 
 _CHANNEL_NOTES = {
     "studio": "Resolve Studio's Python scripting API: direct control. Studio only.",
