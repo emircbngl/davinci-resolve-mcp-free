@@ -1,5 +1,7 @@
 -- Resolve inserts Fusion templates on V1 at the playhead. Only ever do that
 -- on our own empty timeline. The target receives a video-only append.
+-- With args.source (duplicate_title) the item is not inserted: a copy of the edit is emptied
+-- but for that title.
 local mp = project:GetMediaPool()
 local page, tc = resolve:GetCurrentPage(), timeline:GetCurrentTimecode()
 local first, last = timeline:GetStartFrame(), timeline:GetEndFrame()
@@ -51,7 +53,7 @@ local function place()
   end
   local name = "resolve-pilot template " .. tostring({}):match("%x+$")
   -- SetSetting refuses a fractional frame rate, so there an emptied copy of the edit is used.
-  local copy = fps ~= math.floor(fps)
+  local copy = args.source or fps ~= math.floor(fps)
   local created
   if copy then
     created = assert(timeline:DuplicateTimeline(name), "Could not copy the timeline for its frame rate")
@@ -65,17 +67,29 @@ local function place()
   scratch = created
   assert(project:SetCurrentTimeline(scratch) and current(scratch) and not current(timeline),
          "Could not switch to a separate scratch timeline")
+  local source
   if copy then
-    local all = {}
+    if args.source then
+      source = assert(clip_items(scratch, "video", args.source[1])[args.source[2] + 1], "The copy lacks the title")
+    end
+    local all, keep = {}, source and source:GetUniqueId()
     for _, kind in ipairs({"video", "audio", "subtitle"}) do
       for t = 1, scratch:GetTrackCount(kind) do
         scratch:SetTrackLock(kind, t, false)
         for k, it in pairs(scratch:GetItemListInTrack(kind, t) or {}) do
-          if k ~= "__flags" then all[#all + 1] = it end
+          if k ~= "__flags" and not (keep and it:GetUniqueId() == keep) then all[#all + 1] = it end
         end
       end
     end
     if #all > 0 then assert(scratch:DeleteClips(all, false), "Could not empty the copied timeline") end
+    if source then   -- alone on V1, where a new template would be
+      for t = scratch:GetTrackCount("video"), 1, -1 do
+        if #clip_items(scratch, "video", t) == 0 then scratch:DeleteTrack("video", t) end
+      end
+      source = clip_items(scratch, "video", 1)[1]
+      assert(source and scratch:GetTrackCount("video") == 1, "Could not single out the title in the copy")
+      source:SetClipEnabled(true)
+    end
     scratch:SetTrackEnable("video", 1, true)
   end
   for _, key in ipairs({"timelineFrameRate", "timelineResolutionWidth", "timelineResolutionHeight"}) do
@@ -87,10 +101,12 @@ local function place()
     assert(setting(scratch, key) == want, "Could not match " .. key)
   end
   local origin = scratch:GetStartFrame()
-  assert(scratch:GetEndFrame() == origin, "Scratch timeline is not empty")
+  local from = source and source:GetStart() - origin or 0
+  assert(source or scratch:GetEndFrame() == origin, "Scratch timeline is not empty")
   scratch:SetCurrentTimecode(scratch:GetStartTimecode())
-  local source
-  if args.kind == "title" then
+  if source then
+    result.kind = nil
+  elseif args.kind == "title" then
     source = scratch:InsertFusionTitleIntoTimeline(args.name)
   else
     source = scratch:InsertFusionGeneratorIntoTimeline(args.name)
@@ -99,7 +115,7 @@ local function place()
     result.template_missing = true
     error("Resolve has no Fusion " .. args.kind .. " named '" .. args.name .. "'", 0)
   end
-  assert(source:GetStart() == origin and source:GetFusionCompCount() == 1
+  assert(source:GetStart() == origin + from and source:GetFusionCompCount() == 1
          and not source:GetMediaPoolItem(), "'" .. args.name .. "' did not insert as one Fusion " .. args.kind)
   assert(type(source.DecomposeInPlace) == "function",
          "Native placement requires DecomposeInPlace (Resolve 21.2.1+)")
@@ -110,7 +126,7 @@ local function place()
     assert(type(source.SetEnd) == "function" and source:SetEnd(origin + length)
            and source:GetDuration() == length, "Could not set template duration on scratch timeline")
   end
-  assert(scratch:GetEndFrame() == origin + length, "Unexpected scratch length")
+  assert(scratch:GetEndFrame() == origin + from + length, "Unexpected scratch length")
   local more = prepare and prepare(source, length) or {}
   local template = assert(source:GetName(), "Missing template name")
   local media = assert(scratch:GetMediaPoolItem(), "Could not read the scratch timeline media")
@@ -127,7 +143,7 @@ local function place()
          "Target changed before placement")
   attempted = true
   local added = mp:AppendToTimeline({{mediaPoolItem = media, mediaType = 1, trackIndex = track,
-                                     startFrame = 0, endFrame = length, recordFrame = start}})
+                                     startFrame = from, endFrame = from + length, recordFrame = start}})
   assert(added and #added == 1, "Expected one video-only append")
   local nest = added[1]
   local id = assert(nest:GetUniqueId(), "Missing nested item ID")
@@ -145,7 +161,7 @@ local function place()
   end
   local placed = at_position()
   assert(placed:GetUniqueId() == id and placed:GetMediaPoolItem():GetUniqueId() == media_id
-         and placed:GetLeftOffset() == 0 and current(timeline), "Unexpected nested item")
+         and placed:GetLeftOffset() == from and current(timeline), "Unexpected nested item")
   assert(placed:DecomposeInPlace(), "Could not decompose the new nested item")
   -- Decomposition invalidates the nested handle. Resolve must now expose a
   -- different item at exactly the same range, with its own Fusion comp.

@@ -161,6 +161,7 @@ _SNIPPET_SAMPLES = {
     "insert_fusion_template": {"template_name": "Text+", "kind": "title", "start_seconds": 0},
     "add_title": {"text": "Hi", "start_seconds": 1, "duration_seconds": 7, "position": (0.5, 0.2),
                   "color": (1, 1, 0), "size": 0.1, "font": "Open Sans"},
+    "duplicate_title": {"track": 2, "index": 0, "start_seconds": 9, "to_track": 3},
     "import_media": {"paths": ["/x.mov"], "bin": "B-roll/Day 1"},
     "append_clips": {"clips": [{"path": "/x.mov", "duration_seconds": 2, "track": 2, "record_seconds": 1},
                                {"media_pool_id": "id", "media": "audio"}],
