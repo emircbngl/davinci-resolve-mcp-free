@@ -20,6 +20,23 @@ def test_every_guide_has_front_matter_and_resolves_by_short_name():
         workflows.get_workflow("nope")
 
 
+def test_guide_sections_keep_code_and_target_one_trap():
+    from resolve_pilot import mcp_server, traps
+    section = workflows.guide_section
+    text = "## A\n```sh\n## Example\n```\n### Nested\nB\n## C\nD"
+    assert section(text, "index") == {"sections": ["A", "C"]}
+    assert section(text, "a")["guide"].endswith("### Nested\nB")
+    get = mcp_server.get_workflow_guide
+    titles = get("live-control", "index")["sections"]
+    assert len(titles) > 1
+    assert titles[1] not in get("live-control", titles[0])["guide"]
+    first = traps.TRAPS[0]
+    note = get("traps", first.id)["guide"]
+    assert first.handling in note and len(note) < len(traps.to_markdown()) // 2
+    with pytest.raises(ValueError):
+        get("traps", "missing section")
+
+
 def test_guides_only_mention_tools_that_exist():
     import asyncio
 
