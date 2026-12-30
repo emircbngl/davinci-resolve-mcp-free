@@ -247,7 +247,7 @@ def test_a_refused_drx_leaves_no_still(clips):
 
 def test_the_manual_channel_says_where_the_file_will_be():
     out = mcp_server.save_grade(index=0, to="lut", channel="manual")
-    assert Path(out["written_to"]).is_dir() and lua.lua_string(out["written_to"] + "/grade.cube") in out["lua_code"]
+    assert Path(out["written_to"]).is_dir() and lua.lua_string(str(Path(out["written_to"]) / "grade.cube")) in out["lua_code"]
 
 
 @pytest.mark.parametrize("call", [
