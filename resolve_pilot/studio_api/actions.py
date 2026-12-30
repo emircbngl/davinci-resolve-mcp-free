@@ -583,7 +583,7 @@ def _describe_item(it, start: int, fps: float) -> dict[str, Any]:
 
 
 def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: str | None = None,
-                 new_timeline_fps: float | None = None) -> dict[str, Any]:
+                 new_timeline_fps: float | None = None, close_gaps: bool = False) -> dict[str, Any]:
     """Twin of snippet_append_clips (clips already normalized by normalize_clips)."""
     project = _current_project()
     mp = project.GetMediaPool()
@@ -637,6 +637,7 @@ def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: s
     start = tl.GetStartFrame()
     root = mp.GetRootFolder()
     results, appended, failed, tracks_added = [], 0, 0, []
+    last: dict[tuple[str, int], tuple[float, int]] = {}   # per track: (asked end in seconds, real end frame)
 
     def ensure_track(kind: str, index: int) -> bool:
         n = int(tl.GetTrackCount(kind) or 0)
@@ -696,6 +697,14 @@ def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: s
                     info["trackIndex"] = c["track"]
                 if c.get("record_seconds") is not None:
                     info["recordFrame"] = start + int(c["record_seconds"] * fps + 0.5)
+                if close_gaps and c.get("record_seconds") is not None:
+                    places = [(k, c.get("track") or 1) for k in kinds]
+                    before = [last[p] for p in places if p in last]
+                    if before and all(abs(c["record_seconds"] - asked) * fps < 0.5 for asked, _ in before):
+                        real_end = max(frame for _, frame in before)
+                        if real_end != info["recordFrame"]:
+                            row["moved_frames"] = real_end - info["recordFrame"]
+                            info["recordFrame"] = real_end
                 expected = int((en - s) / sfps * fps + 0.5)
                 row["requested"] = _strip_none({
                     "source_start_frame": s, "source_end_frame": en, "source_fps": sfps,
@@ -717,6 +726,15 @@ def append_clips(clips: list[dict], timeline: str | None = None, new_timeline: s
                         if c.get("track") and d.get("track_index") and d["track_index"] != c["track"]:
                             warnings.append(f"{where} landed on track {d['track_index']}, asked for {c['track']}")
                     row["ok"] = True
+                    out = c.get("out_seconds")
+                    asked = (out - c["in_seconds"] if out is not None and en == int(out * sfps + 0.5)
+                             else (en - s) / sfps)
+                    for d in row["items"]:
+                        if d.get("track_type"):
+                            place = (d["track_type"], d["track_index"])
+                            last.pop(place, None)
+                            if c.get("record_seconds") is not None:
+                                last[place] = (c["record_seconds"] + asked, d["end_frame"])
         if err:
             row["error"] = err
         if warnings:

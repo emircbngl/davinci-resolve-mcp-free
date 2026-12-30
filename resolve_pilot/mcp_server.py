@@ -2328,6 +2328,9 @@ def append_clips(
     new_timeline_fps: Annotated[float | None, Field(gt=0, le=120, description=(
         "Frame rate for the new timeline; default: the project's. Read back in timeline.fps. "
         "If Resolve does not keep that rate, the call fails and nothing is appended."))] = None,
+    close_gaps: Annotated[bool, Field(description=(
+        "Clips placed with record_seconds one right after the other touch, whatever the frame "
+        "rates round to; `moved_frames` counts from the asked place and can add up over many."))] = False,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Build or extend a timeline live: append source ranges to the current, a named or a new
@@ -2343,9 +2346,9 @@ def append_clips(
          "in_seconds": c.in_seconds, "out_seconds": c.out_seconds, "duration_seconds": c.duration_seconds,
          "track": c.track, "media": c.media, "record_seconds": c.record_seconds}
         for c in clips or []])
-    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps)
+    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps)
     return control.perform(
-        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps),
+        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps),
         channel, timeout=45.0 + 10.0 * len(rows))
 
 

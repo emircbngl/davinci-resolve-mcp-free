@@ -351,5 +351,6 @@ def test_advertised_schemas_carry_no_generated_titles():
     # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k, 0.6.0's animation
     # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k, 0.7.0's
     # template tools (list / insert / inspect / set) and edit tools (set_transition, clip_effects,
-    # move_clips, speed and fades) to 68k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 68_000
+    # move_clips, speed and fades) to 68k; what came over from #6 (ripple_shift, close_gaps,
+    # duplicate_title, reset_console) to 70k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 70_000
