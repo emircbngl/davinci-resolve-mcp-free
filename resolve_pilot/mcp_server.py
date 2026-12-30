@@ -9,6 +9,8 @@ Tool groups:
 - see:      grab_frames, scene_frames, read_video, screenshot_resolve (macOS)
 - plan:     plan_from_transcript, plan_from_scenes, create_plan, get_plan, edit_plan
 - export:   export_fcpxml, export_srt, render_preview
+- files:    sync_audio, clean_audio, stabilize_clip, fill_frame, match_color, make_proxies,
+            convert_subtitles, check_delivery (ffmpeg only, no Resolve)
 - resolve:  get_resolve_state, import_timeline, add_markers, add_quality_markers,
             set_clip_color, apply_lut, queue_render, render_status, open_page, run_lua,
             list_lua_snippets, render_lua_snippet
@@ -60,15 +62,17 @@ from resolve_pilot import (
     __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, resolve_app, traps, verified,
 )
 from resolve_pilot.bridge import console
+from resolve_pilot.analyzers import color_match, delivery
 from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
+from resolve_pilot.analyzers import sync as sound_sync
 from resolve_pilot.analyzers import thumbnails as thumbs
 from resolve_pilot._paths import state_dir
 from resolve_pilot.editorial import ops as plan_ops
 from resolve_pilot.editorial import captions, review, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
-from resolve_pilot.editorial import roughcut, store
-from resolve_pilot.exporters import audio_mix, clip_move, overlays
+from resolve_pilot.editorial import roughcut, store, subtitles
+from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -1800,6 +1804,357 @@ def mix_audio(
     job = _jobs.run(key, work, wait_seconds)
     if job["status"] == "running":
         return _job_running(job, "mixing", "mix_audio")
+    return {"status": "done", **job["result"]}
+
+
+_MADE: dict[str, dict[str, Any]] = {}   # finished file jobs, so a repeated call is not a new file
+
+
+def _source(path: str) -> Path:
+    src = Path(path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(path)
+    return src
+
+
+def _file_job(tool_name: str, doing: str, sources: list[Path], settings: list[Any], title: str, suffix: str,
+              out_path: str | None, overwrite: bool, wait_seconds: float, make) -> dict[str, Any]:
+    """Run ``make(target)`` in the background and return its result once the file is there.
+
+    The same call finds the running job, or the finished file while its sources are
+    unchanged. A failed job leaves no half-written file, and no source is ever written over.
+    """
+    stamp = [[str(s), s.stat().st_size, s.stat().st_mtime_ns] for s in sources]
+    key = f"{tool_name}-" + hashlib.sha1(json.dumps([stamp, settings, out_path]).encode()).hexdigest()[:14]
+    running = _jobs.is_running(key)
+    done = _MADE.get(key)
+    if done is not None and not running and Path(done["path"]).is_file():
+        return {"status": "done", **done}
+    target, final = Path(), Path()
+    if not running:
+        if out_path:
+            final = _explicit_output(out_path, overwrite)
+            if final.resolve() in sources:
+                raise ValueError(f"out_path is one of the sources; {tool_name} never writes over them.")
+            final.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            final = _default_output(str(sources[0]), title, suffix)
+        # Written beside its place and moved there when whole: a failure keeps what was there.
+        target = final.with_name(f".{final.stem}.{uuid.uuid4().hex[:6]}{final.suffix}")
+
+    def work(_report):
+        try:
+            result = make(target)
+            target.replace(final)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            if not out_path:
+                final.unlink(missing_ok=True)   # the empty file that reserved the name
+            raise
+        result["path"] = str(final)
+        result["next_step"] = f"import_media(paths=[{result['path']!r}]) puts it in Resolve's media pool."
+        _MADE[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, doing, tool_name)
+    return {"status": "done", **job["result"]}
+
+
+def _need_audio(src: Path, with_video: bool = False) -> None:
+    info = analyzers.probe_media(str(src))
+    if not info.audio_codec:
+        raise ValueError(f"{src.name} has no audio stream.")
+    if with_video and not info.video_codec:
+        raise ValueError(f"{src.name} has no video stream; set with_video false.")
+
+
+def _video_suffix(src: Path) -> str:
+    return src.suffix.lower() if src.suffix.lower() in (".mp4", ".m4v", ".mov", ".mkv") else ".mov"
+
+
+Strength = Literal["light", "normal", "strong"]
+Start = Annotated[float, Field(ge=0, description="Start in the source, seconds.")]
+End = Annotated[float | None, Field(description="End in the source, seconds. Omit for the end of the file.")]
+
+
+@tool(WRITE_FILES, title="Sync separate audio")
+def sync_audio(
+    video_path: Annotated[str, Field(description="The camera file, with its own sound.")],
+    audio_path: Annotated[str, Field(description="The recorder or phone file with the good sound.")],
+    with_video: Annotated[bool, Field(description=(
+        "Write the video with the good sound (picture copied). False: a WAV as long as the video."))] = True,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Replace a camera's sound with a separately recorded one, lined up by listening to both.
+
+    No clap or timecode needed, only the same sound in both files. `offset_seconds` is the
+    time in audio_path at the video's first frame. On takes of 30 s or more it also measures
+    whether the two clocks drift apart and corrects that. Files that do not match are
+    refused. The sources are never changed.
+    """
+    video, audio = _source(video_path), _source(audio_path)
+    _need_audio(video, with_video)
+    _need_audio(audio)
+
+    def make(target: Path) -> dict[str, Any]:
+        s = sound_sync.find(video, audio)
+        out = finishing.write_synced(video, audio, s, target, with_video)
+        length = analyzers.probe_media(str(video)).duration_seconds
+        have = analyzers.probe_media(str(audio)).duration_seconds
+        silent = max(0.0, -s.offset_seconds) + max(0.0, length - (have - s.offset_seconds))
+        out.update(offset_seconds=round(s.offset_seconds, 4), confidence=round(s.confidence, 2),
+                   drift_ms=round((s.speed - 1) * s.overlap_seconds * 1000, 1) if s.drift_checked else None)
+        if silent > 0.1:
+            out["warning"] = (f"The recorder did not run for {silent:.1f} s of the video; that part is silent.")
+        return out
+
+    return _file_job("sync_audio", "lining the sound up", [video, audio], [with_video], f"{video.stem} synced",
+                     _video_suffix(video) if with_video else ".wav", out_path, overwrite, wait_seconds, make)
+
+
+@tool(WRITE_FILES, title="Clean noisy audio")
+def clean_audio(
+    path: Annotated[str, Field(description="The video or audio with the noisy speech.")],
+    strength: Annotated[Strength, Field(description="strong can make voices sound hollow.")] = "normal",
+    hum_hz: Annotated[Literal[0, 50, 60], Field(description=(
+        "Mains hum to take out: 50 (Europe, Türkiye), 60 (the Americas), 0 none."))] = 0,
+    deess: Annotated[bool, Field(description="Soften sharp s sounds.")] = False,
+    with_video: Annotated[bool, Field(description="Write the video with the clean sound instead of a WAV.")] = False,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Take steady noise (hiss, fan, traffic, hum) and rumble out of a recording.
+
+    Works in Resolve Free, whose Voice Isolation is Studio-only. It removes steady noise, not
+    echo or other voices. The loudness stays: run mix_audio on the result for the final level.
+    Compare noise_floor_before_db and noise_floor_after_db, and have the user listen.
+    """
+    src = _source(path)
+    _need_audio(src, with_video)
+    return _file_job("clean_audio", "cleaning the sound", [src], [strength, hum_hz, deess, with_video],
+                     f"{src.stem} clean", _video_suffix(src) if with_video else ".wav", out_path, overwrite,
+                     wait_seconds,
+                     lambda target: finishing.clean(src, target, strength, hum_hz or None, deess, with_video))
+
+
+@tool(WRITE_FILES, title="Stabilize a shaky clip")
+def stabilize_clip(
+    path: str,
+    strength: Annotated[Strength, Field(description="How long a movement must last to be kept as meant.")] = "normal",
+    start_seconds: Start = 0.0,
+    end_seconds: End = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Steady a handheld shot: a new ProRes 422 HQ .mov with its sound.
+
+    Zooms in slightly to hide the moving edges. Give the range that is used: long files take
+    minutes. Rolling-shutter wobble stays. HDR clips are refused (8-bit filter).
+    """
+    src = _source(path)
+    return _file_job("stabilize_clip", "steadying the picture", [src], [strength, start_seconds, end_seconds],
+                     f"{src.stem} steady", ".mov", out_path, overwrite, wait_seconds,
+                     lambda target: finishing.stabilize(src, target, strength, start_seconds, end_seconds))
+
+
+@tool(WRITE_FILES, title="Fill a vertical or square frame")
+def fill_frame(
+    path: str,
+    aspect: Literal["9:16", "4:5", "1:1", "16:9"] = "9:16",
+    mode: Annotated[Literal["blur", "crop"], Field(description=(
+        "blur: the whole picture over a blurred copy of itself. crop: cut to fill the frame."))] = "blur",
+    position: Annotated[float, Field(ge=0, le=1, description=(
+        "crop: which part to keep, 0 left, 0.5 middle, 1 right."))] = 0.5,
+    start_seconds: Start = 0.0,
+    end_seconds: End = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Turn a wide video into a vertical (Shorts, Reels, TikTok) or square one, or the other way
+    round: an H.264 .mp4, 1080 pixels on the short side, ready to upload or import.
+
+    For crop, look at the shot with grab_frames first and set position so the person stays
+    in. To reframe the open timeline instead, use make_format_version.
+    """
+    src = _source(path)
+    return _file_job("fill_frame", "filling the frame", [src], [aspect, mode, position, start_seconds, end_seconds],
+                     f"{src.stem} {aspect.replace(':', 'x')}", ".mp4", out_path, overwrite, wait_seconds,
+                     lambda target: finishing.fill_frame(src, target, aspect, mode, position, start_seconds,
+                                                         end_seconds))
+
+
+@tool(WRITE_FILES, title="Match one shot's colour to another")
+def match_color(
+    path: Annotated[str, Field(description="The shot to change.")],
+    reference_path: Annotated[str, Field(description="The shot (or a still) that looks right.")],
+    at_seconds: Annotated[float, Field(ge=0, description="Frame of path to compare.")] = 0.0,
+    reference_at_seconds: Annotated[float, Field(ge=0)] = 0.0,
+    strength: Annotated[float, Field(gt=0, le=1, description="1 = all the way.")] = 1.0,
+    make_lut: Annotated[bool, Field(description="Also write the correction as a .cube file for apply_lut.")] = False,
+) -> CallToolResult:
+    """Work out the colour correction that makes two shots look alike, and show it: reference,
+    shot and corrected shot side by side.
+
+    Pass `slope` and `offset` to grade_clips, or lut_path to apply_lut. Nothing in Resolve
+    changes here. It compares whole frames, so pick two that show the same place or light;
+    look at the picture before using the numbers.
+    """
+    shot, reference = _source(path), _source(reference_path)
+
+    def still(src: Path, at: float, folder: str) -> Path:
+        if src.suffix.lower() in (".jpg", ".jpeg", ".png"):
+            return src
+        frames, dropped, _ = frame_grab.extract_frames(str(src), [at], 640, 1, folder)
+        if not frames:
+            raise ValueError(f"No frame at {at:g} s in {src.name}: {_dropped_reason(dropped, 0)}")
+        return Path(frames[0].path)
+
+    with tempfile.TemporaryDirectory(prefix="resolve-pilot-match-") as tmp:
+        folders = [Path(tmp) / "shot", Path(tmp) / "reference"]
+        for folder in folders:
+            folder.mkdir()
+        a, b = still(shot, at_seconds, str(folders[0])), still(reference, reference_at_seconds, str(folders[1]))
+        m = color_match.match(a, b, strength)
+        header: dict[str, Any] = {
+            "ok": True, "slope": m.slope, "offset": m.offset,
+            "difference_before": m.distance_before, "difference_after": m.distance_after}
+        if m.limited:
+            header["warning"] = ("The shots are too far apart for a primary correction, so it was limited. "
+                                 "Compare two frames of the same place, or grade by eye.")
+        if make_lut:
+            target = _reserve(state_dir("luts") / f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot.stem) or 'shot'}_match.cube")
+            target.write_text(color_match.cube(m, f"{shot.stem} matched to {reference.stem}"), encoding="utf-8")
+            header["lut_path"] = str(target)
+        sheet = color_match.comparison(a, b, m, Path(tmp) / "comparison.jpg")
+        return _content(header, "reference | shot | corrected", sheet)
+
+
+@tool(WRITE_FILES, title="Make proxies")
+def make_proxies(
+    paths: Annotated[list[str], Field(min_length=1, max_length=500, description="Video files, or folders of them.")],
+    height: Annotated[int, Field(ge=240, le=2160)] = 720,
+    codec: Annotated[Literal["prores", "h264"], Field(description=(
+        "prores plays most smoothly; h264 is smaller."))] = "prores",
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Small copies of heavy footage (4K, H.265) for smooth editing, in a `Proxy` folder beside it.
+
+    Same name, length, frame rate and timecode as the originals. In Resolve: select the clips
+    in the media pool, right-click > Link Proxy Media. Proxies that are already there
+    are kept. Renders still use the originals.
+    """
+    files: list[Path] = []
+    for raw in paths:
+        p = Path(raw).expanduser().resolve()
+        if p.is_dir():
+            files += sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in _MEDIA_SUFFIXES
+                            and not f.name.startswith("."))
+        else:
+            files.append(_source(raw))
+    files = list(dict.fromkeys(files))
+    if not files:
+        raise ValueError("No video files there.")
+    key = "proxies-" + hashlib.sha1(json.dumps([[str(f) for f in files], height, codec]).encode()).hexdigest()[:14]
+
+    def work(report):
+        made, kept, failed = [], [], []
+        taken: set[Path] = set()
+        for n, src in enumerate(files):
+            report(n, len(files))
+            out = src.parent / "Proxy" / f"{src.stem}.mov"
+            if out in taken:   # clip.mp4 and clip.mov in one folder
+                failed.append({"path": str(src), "error": "another file with this name already has the proxy"})
+                continue
+            taken.add(out)
+            if out.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+                kept.append(str(out))
+                continue
+            tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:6]}.mov")
+            try:
+                out.parent.mkdir(exist_ok=True)
+                finishing.proxy(src, tmp, height, codec)
+                tmp.replace(out)
+                made.append(str(out))
+            except Exception as e:   # one unreadable file does not stop the rest
+                tmp.unlink(missing_ok=True)
+                failed.append({"path": str(src), "error": _explain(e)})
+        return {"ok": not failed, "made": made, "already_there": kept, "failed": failed}
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return {**_job_running(job, "making proxies", "make_proxies"), "progress": job["progress"]}
+    return {"status": "done", **job["result"]}
+
+
+@tool(WRITE_FILES, title="Convert or shift subtitles")
+def convert_subtitles(
+    path: Annotated[str, Field(description="An .srt or .vtt file.")],
+    to: Annotated[Literal["srt", "vtt", "txt"], Field(description="txt: the text alone.")] = "srt",
+    shift_seconds: Annotated[float, Field(description="Move every subtitle; negative is earlier.")] = 0.0,
+    from_fps: Annotated[float | None, Field(gt=0, description=(
+        "With to_fps: subtitles made for a video at this rate, now played at to_fps."))] = None,
+    to_fps: Annotated[float | None, Field(gt=0)] = None,
+    max_chars_per_line: Annotated[int, Field(ge=0, description="Wrap lines; 0 keeps them.")] = 0,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+) -> dict[str, Any]:
+    """Convert a finished subtitle file between SRT and WebVTT, move it, or fit it to another
+    frame rate. Overlapping subtitles are cut to the next one's start.
+
+    `too_fast` numbers the ones shown too briefly to read. add_subtitles puts an SRT on the
+    timeline.
+    """
+    if (from_fps is None) != (to_fps is None):
+        raise ValueError("Give both from_fps and to_fps, or neither.")
+    src = _source(path)
+    cues, dropped = subtitles.retime(subtitles.read(src), shift_seconds, from_fps / to_fps if from_fps else 1.0)
+    if not cues:
+        raise ValueError("shift_seconds moves every subtitle before the start.")
+    cues, fixed = subtitles.untangle(cues)
+    if max_chars_per_line:
+        cues = srt_export.wrap_cues(cues, max_chars_per_line)
+    if out_path:
+        target, reserved = _explicit_output(out_path, overwrite), False
+        if target.resolve() == src:
+            raise ValueError("out_path is the source; convert_subtitles never writes over it.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target, reserved = _default_output(str(src), src.stem, f".{to}"), True
+
+    def save(where: Path) -> Path:
+        where.write_text(subtitles.write(cues, to), encoding="utf-8")
+        return where
+
+    _write_reserved(target, reserved, save)
+    return {"ok": True, "path": str(target), "subtitles": len(cues), "dropped_before_start": dropped,
+            "overlaps_fixed": fixed, "too_fast": subtitles.too_fast(cues)[:50],
+            "first": round(cues[0].start, 3), "last": round(cues[-1].end, 3)}
+
+
+@tool(READ, title="Check a finished video before upload")
+def check_delivery(
+    path: Annotated[str, Field(description="The rendered file.")],
+    target: Literal["youtube", "shorts", "reels", "tiktok"] = "youtube",
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Check a rendered video before it is uploaded: shape, size, codec, length, loudness, true
+    peak, silence, black at the start or end, sound and picture of different lengths.
+
+    `ready` is false only for real problems; `warnings` are worth a look. Each entry says
+    what was found and how to fix it. Platform limits are as known in 2026-10.
+    """
+    src = _source(path)
+    job = _analysis_job("delivery", str(src), [target], lambda: delivery.check(src, target),
+                        lambda r: r, lambda r: r, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, "checking", "check_delivery")
     return {"status": "done", **job["result"]}
 
 
