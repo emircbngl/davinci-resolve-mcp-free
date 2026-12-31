@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `make_word_captions`: captions that highlight each word as it is spoken, in a color or on a box, as a ProRes 4444 .mov with alpha to lay over the edit. With `plan_id` they follow the rough cut like `export_srt`; with `place` the file takes the timeline's size and fps and lands on a free track. After a pause a word lights up when the voice comes back, not at Whisper's earlier time. Capitals follow Turkish spelling (i → İ). Not yet run in a real Resolve.
+
 ## 0.7.0
 
 Resolve's own title designs with your words in them, and the edit calls Resolve gained in 21.1 to 21.2. The new tools and modes were run on Resolve 21.2.2 Free through the Console window and looked at, in `timeline_frames` or in a Deliver render.

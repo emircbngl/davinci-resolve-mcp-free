@@ -43,6 +43,7 @@ A failed insert takes itself back. Only when `check_before_retry` is set, inspec
    - `lower_third` (text + subtitle, slides in from the left), `counter` (`start_value` → `end_value`, `prefix`, `suffix`, `decimals`), `progress_bar`, `text_pop`.
    - It is a ProRes 4444 .mov with alpha; with `place` its size and fps follow the timeline and it lands on a free track above V1. Without `place` you get the file only: `append_clips` with `track` and `record_seconds`.
    - Text is drawn with a bold system font, Turkish and other Latin letters included; for CJK pass `font_path`.
+   - Captions that light up each spoken word: `make_word_captions`, see the subtitle guide.
 3. **Zoom / pan on a clip** — `animate_clip(index, track=1, zoom_from=1, zoom_to=1.3, center_from=[x, y], center_to=[x, y], easing="ease_in_out")`.
    - `center` is the point of the picture kept mid-frame, origin bottom-left. The window never leaves the frame, so a centre near the edge is held back.
    - `mode="fusion"` (21.2.2+) keys the move on the clip itself: no extra file or track, nothing to render first, sharp at the clip's own resolution. A second call changes the move, `remove=true` takes it off. Prefer it when the version allows.

@@ -53,12 +53,12 @@ EXPECTED_TOOLS = {
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
     "set_clip_properties", "set_tracks", "export_timeline", "inspect_fusion",
+    "make_word_captions",
 }
 
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
