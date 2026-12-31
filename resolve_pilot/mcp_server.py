@@ -3362,10 +3362,10 @@ def make_word_captions(
         raise ValueError("Pass plan_id or transcript_id, one of them.")
     if transcript_ids and not plan_id:
         raise ValueError("transcript_ids goes with plan_id.")
+    said = _spoken_words(plan_id, transcript_id, list(transcript_ids or []))
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("make_word_captions needs ffmpeg on PATH.")
-    said = _spoken_words(plan_id, transcript_id, list(transcript_ids or []))
     # Known before asking Resolve: once a running job has placed its file, that track is taken.
     key = "word-captions-" + hashlib.sha1(repr(
         [said, style, color, highlight, max_words, max_lines, uppercase, size, position, font_path, width,
