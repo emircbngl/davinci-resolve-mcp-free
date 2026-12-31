@@ -51,11 +51,14 @@ def _loudnorm_json(stderr: str) -> dict[str, Any]:
 
 def graph(has_music: bool, target_lufs: float, music_level_db: float, ducking: str) -> str:
     """The filter graph up to the label [pre]: the mix before the final loudness pass."""
-    speech = f"[0:a:0]aresample=48000,loudnorm=I={target_lufs:g}:TP={_TRUE_PEAK:g}:LRA={_LRA:g}"
+    # Dynamic loudnorm puts out 192 kHz. Fed that, ffmpeg 6's sidechaincompress lost seconds
+    # of music, so both branches go back to 48 kHz before they meet.
+    speech = (f"[0:a:0]aresample=48000,loudnorm=I={target_lufs:g}:TP={_TRUE_PEAK:g}:LRA={_LRA:g},"
+              "aresample=48000")
     if not has_music:
         return speech + "[pre]"
     music = (f"[1:a:0]aresample=48000,loudnorm=I={target_lufs + music_level_db:g}:"
-             f"TP={_TRUE_PEAK:g}:LRA={_LRA:g}")
+             f"TP={_TRUE_PEAK:g}:LRA={_LRA:g},aresample=48000")
     if ducking == "off":
         return f"{speech}[v];{music}[m];[v][m]amix=inputs=2:duration=first:normalize=0[pre]"
     ratio, threshold = DUCKING[ducking]

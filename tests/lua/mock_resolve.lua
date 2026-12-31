@@ -47,9 +47,36 @@ function Mpi:GetClipProperty(key)
   if key == "Frames" then return tostring(self.frames) end
   -- What Resolve reads from the file: "Project" for ordinary footage, "Rec.2100 HLG" for iPhone HDR.
   if key == "Input Color Space" then return self.color_space or "Project" end
+  -- Media pool columns (names from other projects' dumps, not measured here).
+  if key == "Online Status" then return self.offline and "Offline" or "Online" end
+  if key == "Usage" then return tostring(self.usage or 0) end
+  if key == "Proxy Media Path" then return self.proxy or "" end
   if key == nil then return { ["File Path"] = self.path, FPS = tostring(self.fps), Frames = tostring(self.frames) } end
   return nil
 end
+
+-- Metadata, flags and proxies. A field Resolve does not know is refused; so is a proxy of
+-- another length (mock.refuse_proxy).
+local METADATA = { Scene = true, Shot = true, Take = true, Keywords = true, Comments = true,
+  Description = true, ["Camera #"] = true, ["Camera Type"] = true, ["Date Recorded"] = true }
+function Mpi:GetMetadata(key)
+  self.metadata = self.metadata or {}
+  if key then return self.metadata[key] or "" end
+  local out = { __flags = 1 }
+  for k, v in pairs(self.metadata) do out[k] = v end
+  return out
+end
+function Mpi:SetMetadata(key, value)
+  if not METADATA[key] or type(value) ~= "string" then return false end
+  self:GetMetadata()
+  self.metadata[key] = value
+  return true
+end
+function Mpi:AddFlag(color) self.flags = self.flags or {}; table.insert(self.flags, color); return true end
+function Mpi:GetFlagList() return { unpack(self.flags or {}) } end
+function Mpi:ClearFlags(color) if color ~= "All" then return false end self.flags = {}; return true end
+function Mpi:LinkProxyMedia(path) if mock.refuse_proxy then return false end self.proxy = path; return true end
+function Mpi:UnlinkProxyMedia() self.proxy = nil; return true end
 
 -- TimelineItem ---------------------------------------------------------------
 local Item = {}
@@ -405,6 +432,7 @@ function MediaPool:AppendToTimeline(infos)
     if info.mediaType ~= 2 and mpi.video then kinds[#kinds + 1] = "video" end
     if info.mediaType ~= 1 and mpi.audio then kinds[#kinds + 1] = "audio" end
     local index = info.trackIndex or 1
+    local pair = {}
     for _, kind in ipairs(kinds) do
       local track = tl.tracks[kind][index]
       if not track then return out end
@@ -415,10 +443,13 @@ function MediaPool:AppendToTimeline(infos)
       end
       local it = Item.new(mpi.name, rec, dur, mpi.path, mpi)
       it.left, it.track_type, it.track_index = s, kind, index
+      it.right = math.floor((mpi.frames - e) / mpi.fps * fps + 0.5)
+      pair[#pair + 1] = it
       table.insert(track, it)
       table.sort(track, function(a, b) return a.start < b.start end)
       out[#out + 1] = it
     end
+    if pair[2] then pair[1].links, pair[2].links = { pair[2] }, { pair[1] } end
     ::continue::
   end
   return out
@@ -442,7 +473,9 @@ function Project:GetCurrentTimeline() return self.current end
 function Project:SetCurrentTimeline(tl) self.current = tl; return true end
 function Project:GetMediaPool() return self.pool end
 -- Tables from the real API carry an internal "__flags" key next to the list items.
-function Project:GetRenderPresetList() return { "H.264 Master", "YouTube - 1080p", __flags = 4194304 } end
+function Project:GetRenderPresetList()
+  return { "H.264 Master", "YouTube - 1080p", (self.saved_presets or {})[1], __flags = 4194304 }
+end
 function Project:RefreshLUTList() self.luts_refreshed = true; return true end
 function Project:LoadRenderPreset(name)
   for _, p in ipairs(self:GetRenderPresetList()) do
@@ -481,7 +514,13 @@ function Project:AddRenderJob()
     TargetDir = s.TargetDir or "/out", OutputFilename = (s.CustomName or id) .. "." .. fc.format }
   return id
 end
-function Project:StartRendering() self.rendering = true; return true end
+function Project:StartRendering(jobs) self.rendering, self.started_with = true, jobs; return true end
+function Project:StopRendering() self.rendering = false end
+function Project:DeleteRenderJob(id)
+  for i, j in ipairs(self.render_jobs) do if j == id then table.remove(self.render_jobs, i); return true end end
+  return false
+end
+function Project:SaveAsNewRenderPreset(name) self.saved_presets = { name }; return true end
 function Project:IsRenderingInProgress() return self.rendering == true end
 function Project:GetRenderJobList()
   local out = {}
@@ -493,6 +532,7 @@ function Project:GetRenderJobList()
   return out
 end
 function Project:GetRenderJobStatus(id)
+  if (mock.job_states or {})[id] then return { JobStatus = mock.job_states[id] } end
   return { JobStatus = self.rendering and "Rendering" or "Ready", CompletionPercentage = self.rendering and 40 or 0,
     EstimatedTimeRemainingInMs = self.rendering and 12000 or nil }
 end
@@ -609,6 +649,7 @@ end
 
 function Timeline:InsertFusionTitleIntoTimeline(name)
   if name == mock.missing_template then return nil end
+  local self_timeline = self
   local v1 = self.tracks.video[1]
   if not v1 or self:GetIsTrackLocked("video", 1) then return nil end
   local at, fps = playhead_frame(self)
@@ -650,6 +691,14 @@ function Timeline:InsertFusionTitleIntoTimeline(name)
   function comp:GetToolList() return { tool, media_out, { Name = "TemplateSize", ID = "BezierSpline" } } end
   function comp:BezierSpline() return spline() end
   function comp:XYPath() return { ID = "XYPath", X = connected(spline()), Y = connected(spline()) } end
+  -- For a copied timeline: a composition of its own, with the values and the curves of this one.
+  function comp:copy()
+    local home = setmetatable({ start = 0, tracks = { video = { {} } } }, { __index = self_timeline })
+    local twin = home:InsertFusionTitleIntoTimeline(name).comp
+    for k, v in pairs(tool.inputs) do twin.tool.inputs[k] = v end
+    for k, v in pairs(wires) do twin.tool[k] = v end
+    return twin
+  end
   local title = Item.new(name, at, len)
   title.comp, title.track_type, title.track_index = comp, "video", 1
   out[#out + 1] = title
@@ -682,7 +731,7 @@ function Item:DecomposeInPlace()
     if it == self then
       local copy = Item.new(source.name, self.start, source.dur)
       copy.track_type, copy.track_index = self.track_type, self.track_index
-      copy.comp, copy.generator = source.comp, source.generator
+      copy.comp, copy.generator, copy.props = source.comp, source.generator, source.props
       track[i] = copy
       return true
     end
@@ -704,10 +753,19 @@ function Timeline:CreateCompoundClip(items, opts)
   table.insert(project.pool.current.clips, mpi)
   local doomed = {}
   for _, it in ipairs(items) do doomed[it] = true end
-  local v1 = self.tracks.video[1]
-  for i = #v1, 1, -1 do if doomed[v1[i]] then table.remove(v1, i) end end
+  local home = items[1].track_index or 1   -- the lowest video track among them
+  for _, it in ipairs(items) do
+    if it.track_type == "video" then home = math.min(home, it.track_index) end
+  end
+  for _, tracks in pairs(self.tracks) do
+    for _, track in ipairs(tracks) do
+      for i = #track, 1, -1 do if doomed[track[i]] then table.remove(track, i) end end
+    end
+  end
   local cc = Item.new(mpi.name, first, last - first, nil, mpi)
-  table.insert(v1, cc)
+  cc.track_type, cc.track_index = "video", home
+  table.insert(self.tracks.video[home], cc)
+  table.sort(self.tracks.video[home], function(a, b) return a.start < b.start end)
   return cc
 end
 
@@ -744,6 +802,8 @@ function Timeline:DuplicateTimeline(name)
       for j, it in ipairs(track) do
         local c = Item.new(it.name, it.start, it.dur, it.path, it.mpi)
         c.left, c.track_type, c.track_index = it.left, it.track_type, it.track_index
+        c.generator, c.enabled, c.comp = it.generator, it.enabled, it.comp and it.comp.copy and it.comp:copy()
+        for k, v in pairs(it.props or {}) do c.props[k] = v end
         copy.tracks[kind][i][j] = c
       end
     end
@@ -786,6 +846,13 @@ pm.CreateProject = function(_, name)
   table.insert(projects, p)
   return switch(p)
 end
+-- Resolve's scripting README: not while the project is loaded.
+pm.DeleteProject = function(_, name)
+  for i, p in ipairs(projects) do
+    if p.name == name and p ~= project then table.remove(projects, i); return true end
+  end
+  return false
+end
 pm.ExportProject = function(_, name, path, with_stills)
   local f = io.open(path, "wb")
   if not f then return false end
@@ -805,12 +872,203 @@ function Item:CopyGrades(targets)
   return true
 end
 
+-- Versions, groups, nodes and the gallery follow Resolve's API documentation, not a
+-- measurement. mock.refuse[method] = true makes that call do nothing and return false.
+mock.refuse = {}
+local function refusable(class, method, fn)
+  class[method] = function(...)
+    if mock.refuse[method] then return false end
+    return fn(...)
+  end
+end
+local function versions(it, kind)
+  it.versions = it.versions or { [0] = { "Version 1" }, [1] = {} }
+  it.version = it.version or { "Version 1", 0 }
+  return it.versions[kind]
+end
+local function position(list, name) for i, n in ipairs(list) do if n == name then return i end end end
+function Item:GetVersionNameList(kind) return { __flags = 1, unpack(versions(self, kind)) } end
+function Item:GetCurrentVersion()
+  versions(self, 0)
+  return { versionName = self.version[1], versionType = self.version[2] }
+end
+refusable(Item, "AddVersion", function(self, name, kind)
+  if position(versions(self, kind), name) then return false end
+  table.insert(versions(self, kind), name)
+  self.version = { name, kind }
+  return true
+end)
+refusable(Item, "LoadVersionByName", function(self, name, kind)
+  if not position(versions(self, kind), name) then return false end
+  self.version = { name, kind }
+  return true
+end)
+refusable(Item, "RenameVersionByName", function(self, old, new, kind)
+  local i = position(versions(self, kind), old)
+  if not i then return false end
+  self.versions[kind][i] = new
+  if self.version[1] == old and self.version[2] == kind then self.version[1] = new end
+  return true
+end)
+refusable(Item, "DeleteVersionByName", function(self, name, kind)
+  local i = position(versions(self, kind), name)
+  if not i or (self.version[1] == name and self.version[2] == kind) then return false end
+  table.remove(self.versions[kind], i)
+  return true
+end)
+
+local Group = {}
+Group.__index = Group
+function Group:GetName() return self.name end
+refusable(Group, "SetName", function(self, name) self.name = name; return true end)
+local function group_list() project.groups = project.groups or { __flags = 1 }; return project.groups end
+function Project:GetColorGroupsList() return group_list() end
+refusable(Project, "AddColorGroup", function(_, name)
+  local g = setmetatable({ name = name }, Group)
+  table.insert(group_list(), g)
+  return g
+end)
+refusable(Project, "DeleteColorGroup", function(_, g)
+  for i, x in ipairs(group_list()) do if x == g then table.remove(group_list(), i); g.gone = true; return true end end
+  return false
+end)
+function Item:GetColorGroup() return self.group and not self.group.gone and self.group or nil end
+refusable(Item, "AssignToColorGroup", function(self, g) self.group = g; return true end)
+refusable(Item, "RemoveFromColorGroup", function(self) self.group = nil; return true end)
+
+-- mock.nodes(item, {{label = "Balance", lut = "", tools = {"Primary"}}, ...}); no SetNodeEnabled getter.
+function mock.nodes(it, nodes) it.nodes = nodes end
+function Item:GetNodeGraph()
+  local nodes = self.nodes or { {} }
+  return { GetNumNodes = function() return #nodes end,
+    GetNodeLabel = function(_, n) return nodes[n].label or "" end,
+    GetLUT = function(_, n) return nodes[n].lut or "" end,
+    GetToolsInNode = function(_, n) return nodes[n].tools end,
+    SetNodeEnabled = function(_, n, on)
+      if mock.refuse.SetNodeEnabled or not nodes[n] or type(on) ~= "boolean" then return false end
+      nodes[n].off = not on
+      return true
+    end }
+end
+
+resolve.EXPORT_LUT_17PTCUBE, resolve.EXPORT_LUT_33PTCUBE = 30, 31
+resolve.EXPORT_LUT_65PTCUBE, resolve.EXPORT_LUT_PANASONICVLUT = 32, 33
+local function write(path, text)
+  local f = io.open(path, "wb")
+  if not f then return false end
+  f:write(text)
+  f:close()
+  return true
+end
+refusable(Item, "ExportLUT", function(self, kind, path)
+  if mock.export_lies then return true end
+  return write(path, "LUT " .. kind .. " of " .. self.name)
+end)
+
+-- The topmost enabled clip under the playhead.
+function Timeline:GetCurrentVideoItem()
+  local at = playhead_frame(self)
+  for t = #self.tracks.video, 1, -1 do
+    for _, it in ipairs(self.tracks.video[t]) do
+      if it.enabled and it.start <= at and it:GetEnd() > at then return it end
+    end
+  end
+end
+local Album = {}
+Album.__index = Album
+function Album:GetStills() return { __flags = 1, unpack(self.stills) } end
+function Album:GetLabel(still) return still.label end
+refusable(Album, "SetLabel", function(_, still, label) still.label = label; return true end)
+refusable(Album, "ExportStills", function(_, stills, folder, prefix, format)
+  if mock.export_lies then return true end
+  for i, still in ipairs(stills) do
+    if not write(folder .. "/" .. prefix .. "_1.1." .. i .. "." .. format, "grade of " .. still.of) then return false end
+  end
+  return true
+end)
+function Album:DeleteStills(stills)
+  for _, gone in ipairs(stills) do
+    for i, s in ipairs(self.stills) do if s == gone then table.remove(self.stills, i) end end
+  end
+  return true
+end
+local function album(name) return setmetatable({ name = name, stills = {} }, Album) end
+mock.albums = { album("Stills 1") }
+mock.album = mock.albums[1]
+local gallery = {
+  GetCurrentStillAlbum = function() return mock.album end,
+  SetCurrentStillAlbum = function(_, a) mock.album = a; return true end,
+  GetGalleryStillAlbums = function() return { __flags = 1, unpack(mock.albums) } end,
+  CreateGalleryStillAlbum = function() mock.albums[#mock.albums + 1] = album("Stills"); return mock.albums[#mock.albums] end,
+  GetAlbumName = function(_, a) return a.name end,
+  SetAlbumName = function(_, a, name) a.name = name; return true end,
+}
+function Project:GetGallery() return gallery end
+refusable(Timeline, "GrabStill", function(self)
+  if resolve.page ~= "color" then return nil end
+  local still = { of = self:GetCurrentVideoItem():GetName(), at = self:GetCurrentTimecode() }
+  table.insert(mock.album.stills, still)
+  return still
+end)
+
 function Timeline:SetName(n) self.name = n; return true end
 function Timeline:DeleteMarkerAtFrame(f)
   if not self.markers[f] then return false end
   self.markers[f] = nil
   return true
 end
+
+-- Marks, takes and links -------------------------------------------------------------
+-- From Blackmagic's scripting README, not measured: these show that the snippets read back
+-- what they did, not how Resolve behaves. mock.marks_from_zero: marks count from 0.
+function Timeline:GetMarkInOut()
+  local out = {}
+  for k, m in pairs(self.marks or {}) do out[k] = { ["in"] = m[1], out = m[2] } end
+  return out
+end
+function Timeline:SetMarkInOut(a, b, kind)
+  if mock.marks_from_zero and a >= self.start then return false end
+  self.marks = self.marks or {}
+  for _, k in ipairs(kind == "all" and { "video", "audio" } or { kind }) do self.marks[k] = { a, b } end
+  return true
+end
+function Timeline:ClearMarkInOut(kind)
+  for _, k in ipairs(kind == "all" and { "video", "audio" } or { kind }) do (self.marks or {})[k] = nil end
+  return true
+end
+function Timeline:SetClipsLinked(items, on)
+  if mock.refuse_links then return false end
+  for _, a in ipairs(items) do
+    a.links = {}
+    for _, b in ipairs(items) do if on and b ~= a then table.insert(a.links, b) end end
+  end
+  return true
+end
+function Item:GetTakesCount() return #(self.takes or {}) end
+function Item:GetSelectedTakeIndex() return self.take or 0 end
+function Item:GetTakeByIndex(i) return self.takes[i] end
+function Item:AddTake(mpi, a, b)
+  if mock.refuse_takes then return false end
+  self.takes = self.takes or { { mediaPoolItem = self:GetMediaPoolItem(), startFrame = self.left, endFrame = self.left + self.dur } }
+  table.insert(self.takes, { mediaPoolItem = mpi, startFrame = a, endFrame = b })
+  self.take = self.take or 1
+  return true
+end
+function Item:SelectTakeByIndex(i)
+  self.take = i
+  if mock.take_pushes then   -- a take that changes the clip's length and moves the next one
+    self.dur = self.dur + 10
+    local t = project.current.tracks[self.track_type][self.track_index]
+    for _, it in ipairs(t) do if it.start > self.start then it.start = it.start + 10 end end
+  end
+  return true
+end
+function Item:DeleteTakeByIndex(i)
+  table.remove(self.takes, i)
+  if self.take > i then self.take = self.take - 1 end
+  return true
+end
+function Item:FinalizeTake() self.takes, self.take = nil, nil return true end
 
 -- Resolve 21.2.2 Free --------------------------------------------------------------
 -- What 21.1 to 21.2.2 added and changed, as measured on 21.2.2 Free. A test that needs it

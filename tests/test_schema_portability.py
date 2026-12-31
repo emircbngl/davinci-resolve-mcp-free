@@ -195,7 +195,7 @@ def test_server_instructions_do_not_name_a_client():
 def test_tool_details_are_available_on_demand():
     tools = asyncio.run(mcp_server.mcp.list_tools())
     assert len(mcp_server.INSTRUCTIONS) < 600
-    assert sum(len(t.description or "") for t in tools) < 10_000
+    assert sum(len(t.description or "") for t in tools) < 12_500   # 92 tools
     for tool in tools:
         doc = mcp_server.get_workflow_guide(name=tool.name)["guide"]
         assert doc and tool.description == " ".join(doc.partition("\n\n")[0].splitlines())
@@ -208,18 +208,28 @@ def test_short_descriptions_keep_the_warnings_that_prevent_damage():
     short = {t.name: t.description for t in asyncio.run(mcp_server.mcp.list_tools())}
     for name, *phrases in (
         ("run_lua", "change or delete anything", "confirm destructive steps", "result.ok"),
+        ("reset_console", "are lost", "not stopped"),
         ("remove_clips", "confirm with the user", "pass `names`"),
         ("resolve_pilot_status", "nothing has run", "lua_code"),
         ("import_timeline", "plan_check.ok"),
         ("move_clips", "Transitions", "read the timeline again"),
+        ("ripple_shift", "captions_left", "transitions_lost"),
+        ("group_clips", "checkpoint first", "Indices change"),
+        ("clip_takes", "confirm with the user"),
+        ("render_versions", "later edits are missing", "before retrying"),
+        ("manage_renders", "user's own jobs", "confirm before"),
         ("apply_lut", "Replaces the LUT", "confirm with the user"),
         ("grade_clips", "checkpoint first"),
+        ("grade_versions", "cannot be undone", "confirm with the user"),
+        ("color_groups", "shared grade", "confirm with the user"),
+        ("color_nodes", "timeline_frames"),
         ("edit_markers", "cannot be undone", "confirm with the user"),
         ("send_keystroke", "confirm delete or overwrite"),
         ("menu_pick", "delete or overwrite"),
         ("set_clip_properties", "mismatched"),
         ("set_fusion_inputs", "mismatched"),
         ("insert_fusion_template", "check_before_retry"),
+        ("duplicate_title", "shared", "check_before_retry"),
         ("add_subtitles", "plan_id"),
         ("queue_render", "before retrying"),
         ("manage_projects", "confirm the switch"),

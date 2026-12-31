@@ -181,10 +181,40 @@ LATER = (("21.2.0 Free", LIVE_CONSOLE), ("21.2.2 Free", LIVE_21_2_2))
 
 # Tools that need Resolve but have not been run in it yet, with what to check.
 NOT_YET: dict[str, str] = {
+    "ripple_shift": "tested against the mock only; it makes the MoveItems call move_clips makes, "
+                    "once per track",
+    "group_clips": "tested against the mock only: SetClipsLinked, and CreateCompoundClip on an edit "
+                   "(add_title uses it on a scratch timeline). To check: where the compound and its sound land",
+    "clip_takes": "tested against the mock only: AddTake, SelectTakeByIndex, DeleteTakeByIndex, "
+                  "FinalizeTake on Free. To check: whether a take's end frame is exclusive, and whether "
+                  "adding one selects it",
+    "mark_in_out": "tested against the mock only: Get / Set / ClearMarkInOut on Free. To check: whether "
+                   "marks count from 0 or from the start frame, and whether the out frame is inside the range",
+    "render_versions": "tested against the mock only; it does what make_format_version and queue_render "
+                       "do. To check: StartRendering with a list of jobs, ProRes, and 2160x3840 on Free",
+    "manage_renders": "tested against the mock only: DeleteRenderJob, StopRendering, SaveAsNewRenderPreset",
+    "grade_versions": "tested against the mock only, written from Resolve's API documentation; to check: "
+                      "whether a new version starts from the grade shown, and remote versions",
+    "color_groups": "tested against the mock only, written from Resolve's API documentation",
+    "color_nodes": "tested against the mock only, written from Resolve's API documentation; to check: "
+                   "the switch seen in a frame",
+    "save_grade": "tested against the mock only, written from Resolve's API documentation; to check: "
+                  "whether the gallery has to be open for a .drx, and the LUT put back with apply_lut",
+    "media_pool": "tested against the mock only. To check in Free's Lua: whether GetClipProperty "
+                  "gives Usage, Online Status and Proxy Media Path, and GetMetadata without a "
+                  "field all of them; a compound clip and synced sound with find=unused",
+    "edit_media_pool": "tested against the mock only. To check in Free's Lua: SetMetadata, AddFlag, "
+                       "ClearFlags, MoveClips over many clips, LinkProxyMedia and "
+                       "UnlinkProxyMedia",
     "send_keystroke": "not run on 21.2.0: System Events Apple events are denied (-1743), "
                       "so no key was sent",
+    "reset_console": "tested against a stand-in for the Console only",
     "open_ai_feature": "smart reframe and voice isolation return ok false and open no dialog "
                        "(Studio-only); scene cut detection was not opened (-1743)",
+    "duplicate_title": "tested against the mock only; a native title goes the way of "
+                       "insert_fusion_template, from a copy of the timeline",
+    "make_word_captions": "the file is checked frame by frame outside Resolve; it is the same kind "
+                          "make_overlay lays on the timeline",
 }
 
 UNTESTED = ("No tool has been run by the maintainers through Resolve Studio's Python API (the "

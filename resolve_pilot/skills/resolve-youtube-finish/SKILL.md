@@ -1,11 +1,11 @@
 ---
 name: resolve-youtube-finish
-description: Finish an edited video for YouTube — even the sound and duck the music, write the chapter list for the description, pick thumbnail frames, render. Use for "make it ready for YouTube", "add chapters", "fix the audio levels", "find a thumbnail".
+description: Finish an edited video for YouTube or Shorts — clean and even the sound, duck the music, write the chapter list, pick thumbnail frames, make a vertical version, render and check the file. Use for "make it ready for YouTube", "add chapters", "fix the audio levels", "remove the noise", "find a thumbnail", "make a Short".
 ---
 
 # resolve-youtube-finish
 
-The last steps after the cut: sound, chapters, thumbnail, render.
+The last steps after the cut: sound, chapters, thumbnail, render, check.
 
 ## When to use
 
@@ -17,6 +17,7 @@ The last steps after the cut: sound, chapters, thumbnail, render.
 ## Workflow
 
 1. **Sound** — `mix_audio(path, music_path=..., out_path=...)`.
+   - Sound recorded on a separate device? `sync_audio(video_path, audio_path)` first, before the cut. Noise or hum? `clean_audio(path, hum_hz=50)`, then mix the result. Have the user listen to it.
    - Speech goes to -14 LUFS (YouTube's level; `target_lufs=-16` for podcasts). With a song, the music sits `music_level_db` below the speech and is pressed down while someone speaks (`ducking`: light / normal / strong / off). A song shorter than the talk is looped.
    - The result is a new 48 kHz WAV. With `with_video=true` you get the video back with the new sound and the picture copied as it was. The sources are never written over.
    - Read `loudness_lufs` and `normalization`. `dynamic` means one gain could not reach the target without passing the -1 dB true peak, so the result was evened out dynamically. That is fine for speech; say so if the user asked for an untouched dynamic range.
@@ -29,7 +30,9 @@ The last steps after the cut: sound, chapters, thumbnail, render.
 3. **Thumbnail** — `thumbnail_candidates(path, count=6)` returns each scene's sharpest, best-exposed frame, best first, as a contact sheet.
    - The score measures the whole frame. A sharp face behind a blurred hand can still rank high, so look at the candidates before recommending one.
    - Get the chosen frame at full size with `grab_frames(path, at_seconds=[t], width=1920, keep_files=true)`.
-4. **Render** — Use `queue_render(preset="YouTube - 1080p", start=true)`. Keep the returned `job_id` even if starting fails. Poll `render_status(job_id=...)` and check `succeeded`. Without an ID, `done` only indicates that the queue is idle.
+4. **Render** — Use `queue_render(preset="YouTube - 1080p", start=true)`. Keep the returned `job_id` even if starting fails. Poll `render_status(job_id=...)` and check `succeeded`. Without an ID, `done` only indicates that the queue is idle. For Shorts and Instagram too: `render_versions(start=true)` queues 16:9, 9:16 and 1:1 in one call; the crops are centred, so look at them first when the subject is off-centre.
+5. **Check** — `check_delivery(path, target="youtube")` on the rendered file. `problems` have to be fixed before uploading; tell the user about `warnings` and let them decide.
+6. **A Short from it** — `fill_frame(path, start_seconds=..., end_seconds=...)` gives a 1080x1920 MP4 with the whole picture over a blurred copy. For `mode="crop"`, look with `grab_frames` first and set `position` so the person stays in. Then `check_delivery(..., target="shorts")`. For several, with captions, follow the resolve-shorts guide.
 
 ## Example
 

@@ -8,11 +8,15 @@ Tool groups:
 - analyze:  scan_folder, probe_media, detect_scenes, detect_beats, transcribe_audio, analyze_quality
 - see:      grab_frames, scene_frames, read_video, screenshot_resolve (macOS)
 - plan:     plan_from_transcript, plan_from_scenes, create_plan, get_plan, edit_plan
-- export:   export_fcpxml, export_srt, render_preview
+- smart:    find_shorts, search_transcripts, translate_captions, suggest_broll
+- export:   export_fcpxml, export_srt, render_preview, make_word_captions
+- files:    sync_audio, clean_audio, fill_frame, match_color, make_proxies,
+            convert_subtitles, make_shorts, check_delivery (ffmpeg only, no Resolve)
 - resolve:  get_resolve_state, import_timeline, add_markers, add_quality_markers,
             set_clip_color, apply_lut, queue_render, render_status, open_page, run_lua,
             list_lua_snippets, render_lua_snippet
 - timeline: import_media, append_clips, remove_clips (live building, no FCPXML)
+- pool:     media_pool, edit_media_pool
 - inspector / tracks: set_clip_properties, set_tracks, export_timeline
 - macOS UI: send_keystroke, menu_pick, open_ai_feature
 
@@ -41,6 +45,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import uuid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -57,18 +62,21 @@ except ImportError:  # mcp 1.x
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
 from resolve_pilot import (
-    __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, resolve_app, traps, verified,
+    __version__, _jobs, analyzers, bridge, control, fusion_templates, luts, media_pool as pool, resolve_app,
+    traps, verified,
 )
 from resolve_pilot.bridge import console
+from resolve_pilot.analyzers import color_match, delivery
 from resolve_pilot.analyzers import frames as frame_grab
 from resolve_pilot.analyzers import speech as speech_levels
+from resolve_pilot.analyzers import sync as sound_sync
 from resolve_pilot.analyzers import thumbnails as thumbs
-from resolve_pilot._paths import state_dir
+from resolve_pilot._paths import find_mac_tools, state_dir
 from resolve_pilot.editorial import ops as plan_ops
-from resolve_pilot.editorial import captions, review, wordcut
+from resolve_pilot.editorial import broll, captions, review, shorts, transcript_search, translation, wordcut
 from resolve_pilot.editorial import chapters as chapters_lib
-from resolve_pilot.editorial import roughcut, store
-from resolve_pilot.exporters import audio_mix, clip_move, overlays
+from resolve_pilot.editorial import roughcut, store, subtitles
+from resolve_pilot.exporters import audio_mix, clip_move, finishing, overlays, shorts_video, word_captions
 from resolve_pilot.exporters import fcpxml as fcpxml_export
 from resolve_pilot.editorial import timeline_check
 from resolve_pilot.exporters import preview as preview_export
@@ -457,15 +465,18 @@ def _app_store_note(resolve_version: str | None) -> str:
         "channel='console' to the tools instead.")
 
 
-def _bridge_on_this_resolve(resolve_version: str | None, studio: bool,
-                            app_store: bool = False) -> tuple[bool, str | None]:
+def _bridge_on_this_resolve(resolve_version: str | None, studio: bool | None,
+                            app_store: bool = False) -> tuple[bool | None, str | None]:
     """(whether the bridge can start, what to tell the user) for the installed Resolve.
+    None instead of a yes or no: only if it is Studio, which could not be told.
 
     Free 21.1 restricts Console Lua, and each patch release so far took more away. 21.1.x
     is from user reports; 21.2.0 Free was measured by the maintainer (resolve://traps).
     The Mac App Store build does not list the installed bridge in Workspace > Scripts; it is
     started from the Console there (measured on 20.3.2 Free).
     """
+    if studio is None:
+        return _bridge_on_unknown_edition(resolve_version)
     if studio or not _version_at_least(resolve_version, 21, 1):
         return True, (_app_store_note(resolve_version) if app_store else None)
     if not resolve_app.file_bridge_possible(resolve_version, studio):
@@ -483,6 +494,43 @@ def _bridge_on_this_resolve(resolve_version: str | None, studio: bool,
         f"Resolve {resolve_version} Free: Workspace > Scripts entries do nothing from 21.1. Have "
         "the user paste setup_bridge's console_command into Workspace > Console and press Enter "
         "(reported working on 21.1.1).")
+
+
+def _bridge_on_unknown_edition(resolve_version: str | None) -> tuple[bool | None, str | None]:
+    """The same for Windows and Linux, where Free and Studio look alike from outside. What
+    21.1 took away was measured and reported on macOS only, and the note says so."""
+    if resolve_app.file_bridge_possible(resolve_version, None) is None:
+        return None, (
+            f"Resolve {resolve_version}, Free or Studio could not be told. If it is Free, the bridge "
+            "cannot start: from 21.1.2 Free, Workspace > Scripts entries start nothing and the "
+            "Console's Lua cannot reach files (measured on macOS), so do not have the user install "
+            "or start it. What works there: paste a tool's lua_code into Workspace > Console, or "
+            "use export_fcpxml with File > Import > Timeline. Driving the Console for the user is "
+            "macOS only. Resolve 20.3.x Free still runs the bridge. If it is Studio, set "
+            "Preferences > System > General > External scripting using to Local; "
+            "setup_bridge(action='install') works there too.")
+    if _version_at_least(resolve_version, 21, 1):
+        return True, (
+            f"Resolve {resolve_version}: if it is Free, Workspace > Scripts entries do nothing from "
+            "21.1. Have the user paste setup_bridge's console_command into Workspace > Console and "
+            "press Enter (reported working on 21.1.1).")
+    if resolve_version is None:
+        return True, (
+            "The installed Resolve's version could not be read. Ask the user for it before setting "
+            "up the bridge (DaVinci Resolve > About): on Free 21.1.2 and later the bridge cannot "
+            "start, and pasting lua_code into Workspace > Console or importing export_fcpxml's "
+            "file is what is left.")
+    return True, None
+
+
+def _bridge_info(br: bridge.BridgeStatus) -> dict[str, Any]:
+    """The bridge's status, without "start it" where it cannot start."""
+    info = br.to_dict()
+    if not br.running:
+        can_start, note = _bridge_on_this_resolve(*_resolve_app())
+        if not can_start:
+            info["detail"] = f"Bridge is not running. {note}"
+    return info
 
 
 @tool(READ, title="Status and capabilities")
@@ -533,9 +581,11 @@ def resolve_pilot_status() -> dict[str, Any]:
                 "into it.")
         next_steps.append("Call get_resolve_state to see the open project and timeline.")
     if not engines:
-        next_steps.append("Transcription is not installed. In the resolve-pilot checkout run "
-                          "pip install -e '.[transcribe]' on Apple Silicon, otherwise "
-                          "pip install -e '.[transcribe-cpu]'.")
+        next_steps.append("Transcription is not installed. Installed with uv: uv tool install --force -p 3.12 "
+                          "'davinci-resolve-mcp-free[ui,transcribe]' on Apple Silicon, "
+                          "[ui,transcribe-cpu] elsewhere. With pip, install the same extras into "
+                          "this environment (in a checkout: pip install -e '.[transcribe]'). "
+                          "Then restart the MCP client.")
 
     running = _resolve_running()
     running_err = _last_running_error if running is None else None
@@ -551,7 +601,7 @@ def resolve_pilot_status() -> dict[str, Any]:
         "resolve_app_store": app_store,
         "channel": channel,
         "studio_api": {"available": studio_ok, "detail": studio_detail},
-        "bridge": br.to_dict(),
+        "bridge": _bridge_info(br),
         "console": cs.to_dict(),
         "transcription_engines": engines,
         "capabilities": {
@@ -617,7 +667,7 @@ def setup_bridge(
     answers instead (macOS): `console_ready` says whether it does. No bridge is needed then.
     """
     if action == "status":
-        return {**bridge.status().to_dict(), "console": console.status(refresh=True).to_dict()}
+        return {**_bridge_info(bridge.status()), "console": console.status(refresh=True).to_dict()}
     if action == "start":
         return _start_bridge(idle_minutes, wait_seconds)
     if action == "stop":
@@ -648,6 +698,11 @@ def setup_bridge(
     if note:
         out["bridge_can_start"] = can_start
         out["resolve_note"] = note
+    if can_start is False:
+        out["instructions"] = note
+    elif can_start is None:
+        out["instructions"] = (f"First ask the user whether this is Free or Studio. {note} "
+                               f"Only if it is Studio: {out['instructions']}")
     others = sorted(p.name for p in path.parent.glob("*.lua")
                     if p != path and "bridge" in p.name.lower() and "pilot" in p.name.lower())
     if others:
@@ -659,7 +714,7 @@ def setup_bridge(
 
 _RESOLVE_PROGRAMS = {
     "Darwin": [str(app) for app in _MAC_RESOLVE_APPS],
-    "Windows": [r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"],
+    "Windows": [str(resolve_app.windows_resolve_exe())],
     "Linux": ["/opt/resolve/bin/resolve"],
 }
 _BRIDGE_MENU = ["Workspace", "Scripts", "ResolvePilotBridge"]
@@ -741,7 +796,7 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
     if note:
         out["resolve_note"] = note
     if not can_start:
-        out["bridge_can_start"] = False
+        out["bridge_can_start"] = can_start
         return _start_console(out, deadline)
     if len(installed) > 2 and installed[2]:   # App Store: the bridge is not in its Scripts menu
         out["left_for_user"] = [
@@ -805,6 +860,19 @@ def _start_console(out: dict[str, Any], deadline: float) -> dict[str, Any]:
         time.sleep(2.0)
     out["left_for_user"] = [f"Resolve's Console did not answer: {error}"]
     return out
+
+
+@tool(EDIT_RESOLVE, title="Reset Resolve's Console")
+def reset_console() -> dict[str, Any]:
+    """Close Resolve's Console window, open it again and check that Lua answers (macOS).
+    For a Console that keeps failing although Resolve is not busy. Its output and a line typed
+    but not run are lost, and code that is still running is not stopped.
+
+    Check get_resolve_state first. The project is not touched. Resolve may come to the front for a moment.
+    """
+    reply = console.reset()
+    return {"ok": reply.ok and reply.result == 1, "channel": "console",
+            "answered_in_seconds": reply.elapsed_seconds}
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -1679,6 +1747,349 @@ def edit_plan(
 
 
 # ────────────────────────────────────────────────────────────────────────────
+# Smart editing: Shorts, transcript search, translated captions, B-roll
+# ────────────────────────────────────────────────────────────────────────────
+
+Overwrite = Annotated[bool, Field(description="Replace out_path if it already exists.")]
+
+
+class ShortIn(BaseModel):
+    from_word: str = Field(description="First word: 'segment.word' ('12.3'), or 'segment' for its start.")
+    to_word: str = Field(description="Last word, included.")
+    title: str | None = Field(None, description="Default: the first words said.")
+    drop_words: list[str] = Field(default_factory=list, description=(
+        "Words to leave out inside it, as in plan_from_transcript."))
+
+
+def _cut_shorts(data: dict[str, Any], make: list[ShortIn], max_pause_seconds: float | None,
+                aspect: str = "source") -> list[tuple[roughcut.RoughCutPlan, dict[str, Any]]]:
+    """A plan and its cut report for each chosen Short; nothing is stored yet."""
+    segs, levels = transcripts.transcript_segments(data), transcripts.transcript_levels(data)
+    # Every range is checked before the first cut.
+    ranges = [shorts.word_range(segs, s.from_word, s.to_word) for s in make]
+    plans = []
+    for pick, (indices, drop) in zip(make, ranges):
+        plan, report = roughcut.transcript_cut(
+            data["source_path"], segs, title=pick.title or "Short", segment_indices=indices,
+            levels=levels, drop_words=drop + pick.drop_words, max_pause_seconds=max_pause_seconds)
+        if not plan.clips:
+            raise ValueError(f"Nothing is left of {pick.from_word}-{pick.to_word} to cut.")
+        if not pick.title:
+            plan.title = _clip_text(" ".join(c.rationale.partition(": ")[2] for c in plan.clips), 40)
+        if aspect != "source":
+            plan.width, plan.height = lua_lib.ASPECTS[aspect]
+        plan.transcript_ids[plan.clips[0].source_path] = data["transcript_id"]
+        plans.append((plan, report))
+    return plans
+
+
+@tool(WRITE_FILES, title="Find and cut Shorts")
+def find_shorts(
+    transcript_id: Annotated[str, Field(description="From transcribe_audio, with word timings.")],
+    make: Annotated[list[ShortIn] | None, Field(min_length=1, max_length=20, description=(
+        "Omit to list candidates. Then pass the ones to cut, with your own first and last "
+        "words where a better hook or ending is near."))] = None,
+    min_seconds: Annotated[float, Field(ge=3, le=600, description="Shortest candidate.")] = 15.0,
+    max_seconds: Annotated[float, Field(ge=5, le=600, description="Longest candidate.")] = 60.0,
+    count: Annotated[int, Field(ge=1, le=30, description="Candidates to list.")] = 8,
+    max_pause_seconds: Annotated[float | None, Field(ge=0, le=10, description=(
+        "With make: shorten longer pauses to this. null leaves them."))] = 0.5,
+    aspect: Annotated[Literal["source", "9:16", "4:5", "1:1"], Field(description=(
+        "With make: the plan's frame. 'source' suits make_format_version, which crops to fill; "
+        "the others show the whole picture inside the new frame, with bars."))] = "source",
+) -> dict[str, Any]:
+    """Turn a long talk into Shorts: list stretches that stand on their own, then cut the chosen
+    ones into plans. Candidates are ranked by wording and pauses, so read the text and decide.
+
+    First call: `candidates`, best first, each with whole sentences, `from_word` / `to_word`,
+    the full `text`, and what speaks `for` and `against` it. The score knows the shape of the
+    speech, not its meaning. Choose what is surprising, useful or moving without the rest of
+    the talk, and move the edges if the hook comes a sentence later.
+
+    Second call with `make`: one plan per Short (`plan_id`), cut like plan_from_transcript,
+    with its transcript remembered. Watch each with render_preview. Then make_shorts(plan_ids)
+    makes finished files with captions, or the resolve-shorts guide leads through Resolve.
+    """
+    data = transcripts.require_transcript(transcript_id)
+    segs = transcripts.transcript_segments(data)
+    levels = transcripts.transcript_levels(data)
+    if not make:
+        found = shorts.find(segs, levels, data.get("language"), min_seconds, max_seconds, count)
+        out: dict[str, Any] = {"transcript_id": transcript_id, "source_path": data["source_path"],
+                               "candidate_count": len(found), "candidates": found}
+        notes = []
+        if not any(s.words for s in segs):
+            notes.append("No word timings: candidates start and end with whole segments. Run "
+                         "transcribe_audio with word_timestamps=true for exact ones.")
+        if not found:
+            notes.append(f"No run of whole sentences is {min_seconds:g}-{max_seconds:g} s long. "
+                         "Try other lengths, or pass your own from_word / to_word in make.")
+        if notes:
+            out["note"] = " ".join(notes)
+        if found:
+            out["next_step"] = ("Read the texts, choose, and call find_shorts again with make="
+                                "[{from_word, to_word, title}].")
+        return out
+
+    plans = _cut_shorts(data, make, max_pause_seconds, aspect)
+    made = []
+    for plan, report in plans:
+        pid = store.save_plan(plan)
+        row = {"plan_id": pid, "title": plan.title, "seconds": _r(plan.total_seconds, 1),
+               "start": _r(plan.clips[0].in_seconds), "end": _r(plan.clips[-1].out_seconds),
+               "clips": len(plan.clips), "cut_report": report}
+        checked = roughcut.validate_plan(plan)
+        row.update({k: v for k, v in checked.items() if v})
+        made.append(row)
+    return {"transcript_id": transcript_id, "shorts": made, "next_step": (
+        "render_preview(plan_id) to watch each one. make_shorts(plan_ids=[...]) makes finished files. "
+        "Or in Resolve, per Short: export_fcpxml, "
+        "import_timeline(plan_id=...), make_format_version('9:16') if the frame is still wide, "
+        "add_subtitles(plan_id=..., max_chars_per_line=32), queue_render.")}
+
+
+@tool(READ, title="Search what was said")
+def search_transcripts(
+    queries: Annotated[list[str], Field(min_length=1, max_length=20, description=(
+        "Words or phrases. Add synonyms, other forms and other languages as further entries."))],
+    folder: Annotated[str | None, Field(description=(
+        "Only files in this folder, subfolders included. Default: everything transcribed here."))] = None,
+    whole_words: Annotated[bool, Field(description=(
+        "Default: 'camera' also finds 'cameras' (from four letters on)."))] = False,
+    limit: Annotated[int, Field(ge=1, le=500)] = 50,
+) -> dict[str, Any]:
+    """Find where something is said, in every stored transcript or a folder's: file, time and words.
+
+    Case, accents and punctuation do not matter. `match: "phrase"` has the words in a row,
+    "near" has all of them close together. `words` ('12.3 to 12.5') and `segments` go into
+    plan_from_transcript, `start` / `end` into append_clips or grab_frames. Only files that
+    transcribe_audio or scan_folder(transcribe=true) has read can be searched:
+    `not_transcribed` names the others directly in `folder`.
+    """
+    unusable = [q for q in queries if not transcript_search.tokens(q)]
+    if unusable:
+        raise ValueError(f"Nothing to search for in {unusable}: a query needs letters or digits.")
+    root = None
+    if folder:
+        root = Path(folder).expanduser().resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"Not a folder: {root}")
+    stored = transcript_search.stored(root)
+    hits: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    for data in stored:
+        found = transcript_search.search(data, queries, whole_words)
+        if not found:
+            continue
+        row = {"path": data["source_path"], "transcript_id": data["transcript_id"], "hits": len(found)}
+        if not Path(data["source_path"]).exists():
+            row["file_missing"] = True
+        hits += [{"file": len(files), **h, "text": _clip_text(h["text"], 300)} for h in found]
+        files.append(row)
+    hits.sort(key=lambda h: h["match"] != "phrase")  # stable: file and time order stay
+    out: dict[str, Any] = {"searched_files": len(stored), "hit_count": len(hits), "files": files,
+                           "hits": hits[:limit]}
+    if len(hits) > limit:
+        out["more_hits"] = len(hits) - limit
+    quiet = [q for q in queries if not any(h["query"] == q for h in hits)]
+    if quiet:
+        out["queries_without_hits"] = quiet
+    if root is not None:
+        known = {d["source_path"] for d in stored}
+        out["not_transcribed"] = [p.name for p in sorted(root.iterdir())
+                                  if p.suffix.lower() in _MEDIA_SUFFIXES and not p.name.startswith(".")
+                                  and p.is_file() and str(p.resolve()) not in known]
+    if not stored:
+        out["note"] = ("No transcripts" + (" for this folder" if root else "") + " yet: run "
+                       "scan_folder(folder, transcribe=true) or transcribe_audio(path) first.")
+    return out
+
+
+class TranslatedLine(BaseModel):
+    index: int = Field(ge=0, description="The caption's number.")
+    text: str = Field(description="Its translation; empty leaves the caption out.")
+
+
+@tool(WRITE_FILES, title="Translate captions")
+def translate_captions(
+    language: Annotated[str | None, Field(description="To start: the language to translate into, e.g. 'en', 'tr', 'pt-BR'.")] = None,
+    transcript_id: Annotated[str | None, Field(description="To start: captions on the source's own times.")] = None,
+    plan_id: Annotated[str | None, Field(description="To start, instead: captions that follow this plan's cut.")] = None,
+    draft_id: Annotated[str | None, Field(description="To go on: from the first call.")] = None,
+    lines: Annotated[list[TranslatedLine] | None, Field(description=(
+        "With draft_id: your translations, in as many calls as you like."))] = None,
+    offset: Annotated[int, Field(ge=0, description="First caption to list.")] = 0,
+    limit: Annotated[int, Field(ge=1, le=500, description="Captions to list.")] = 150,
+    out_path: Annotated[str | None, Field(description=(
+        "The SRT. Default: next to the source, with the language in its name, numbered so it "
+        "never replaces a file."))] = None,
+    overwrite: Overwrite = False,
+    max_chars_per_line: Annotated[int, Field(ge=0, description="0 = no wrapping; about 32 for vertical video.")] = 42,
+    max_lines: Annotated[int, Field(ge=1, le=3)] = 2,
+) -> dict[str, Any]:
+    """Subtitles in another language: this lists numbered captions, you translate them, and it writes
+    the SRT on the original times once none is missing.
+
+    1. language with transcript_id or plan_id returns `draft_id` and `captions` as
+       "[i] start-end (max N) text"; N is how many characters can be read in that time. Page
+       with draft_id and offset.
+    2. draft_id with lines=[{index, text}, ...]. A sentence can run over several captions:
+       translate the sentence, then divide it over the same numbers. A number sent again
+       replaces the earlier text.
+    When every caption has a translation the file is written: `path` goes into
+    add_subtitles(srt_path=...). `too_fast` lists lines nobody can read in time: shorten
+    them and send them again (with out_path and overwrite=true to replace the file).
+    """
+    if draft_id:
+        if transcript_id or plan_id or language:
+            raise ValueError("draft_id already knows its captions and language: leave out language, "
+                             "transcript_id and plan_id.")
+        draft = translation.add_lines(draft_id, [(x.index, x.text) for x in lines]) if lines \
+            else translation.load(draft_id)
+    else:
+        if lines:
+            raise ValueError("lines need the draft_id of the captions they translate: call once "
+                             "without lines first.")
+        if (transcript_id is None) == (plan_id is None):
+            raise ValueError("Pass transcript_id or plan_id (one of them), or a draft_id.")
+        if not language:
+            raise ValueError("Pass language: the one to translate into, e.g. 'en'.")
+        translation.check_language(language)
+        warnings: list[str] = []
+        if plan_id:
+            plan = store.load_plan(plan_id)
+            cues, _, warnings = _plan_cues(plan, [])
+            source = {"plan_id": plan_id, "title": plan.title,
+                      "path": plan.clips[0].source_path if plan.clips else None}
+        else:
+            data = transcripts.require_transcript(transcript_id)
+            cues = translation.transcript_cues(transcripts.transcript_segments(data))
+            source = {"transcript_id": transcript_id, "title": Path(data["source_path"]).stem,
+                      "path": data["source_path"]}
+        if not cues:
+            raise ValueError("There are no captions to translate. " + " ".join(warnings))
+        draft = translation.start(source, language, cues)
+        if warnings:
+            draft = {**draft, "warnings": warnings}
+
+    left = translation.missing(draft)
+    total = len(draft["cues"])
+    out: dict[str, Any] = {"draft_id": draft["draft_id"], "language": draft["language"],
+                           "caption_count": total, "translated": total - len(left)}
+    warnings = list(draft.get("warnings", []))
+    if (pid := draft["source"].get("plan_id")) and draft_id:
+        try:
+            now, _, _ = _plan_cues(store.load_plan(pid), [])
+            if not translation.same_captions(draft, now):
+                warnings.append("The plan has changed since this translation was started, so its times "
+                                "are the old ones. Start again with plan_id.")
+        except ValueError as e:
+            warnings.append(str(e))
+    if warnings:
+        out["warnings"] = warnings
+    if not lines and (left or not draft_id):
+        out["captions"] = translation.numbered(draft, offset, limit)
+        if offset + limit < total:
+            out["next_offset"] = offset + limit
+    if left:
+        out["missing"] = translation.ranges(left)
+        return out
+    if not lines and not draft_id:
+        return {**out, "note": "Already translated: call with draft_id to write the file."}
+    cues, fast = translation.translated_cues(draft, max_chars_per_line, max_lines)
+    if not cues:
+        raise ValueError("Every translation is empty, so there is nothing to write.")
+    if out_path:
+        target, reserved = _explicit_output(out_path, overwrite), False
+    else:
+        source = draft["source"]
+        target = _default_output(source["path"], source["title"], f".{draft['language']}.srt")
+        reserved = True
+    out.update(_srt_result(cues, target, reserved))
+    if fast:
+        out["too_fast"] = fast[:30]
+        if len(fast) > 30:
+            out["more_too_fast"] = len(fast) - 30
+    out["next_step"] = "add_subtitles(srt_path=path) puts them on the current timeline."
+    return out
+
+
+@tool(READ, title="Suggest B-roll places")
+def suggest_broll(
+    plan_id: Annotated[str | None, Field(description="A rough cut: places in timeline seconds, jump cuts covered first.")] = None,
+    transcript_id: Annotated[str | None, Field(description="Or an uncut talk: places in the file's own seconds.")] = None,
+    per_minute: Annotated[float, Field(gt=0, le=20, description="How many places a minute.")] = 4.0,
+    min_seconds: Annotated[float, Field(ge=0.5, le=30)] = 2.0,
+    max_seconds: Annotated[float, Field(ge=1, le=60)] = 5.0,
+    intro_seconds: Annotated[float, Field(ge=0, le=60, description="Keep the speaker on screen this long at the start.")] = 3.0,
+) -> dict[str, Any]:
+    """Where other footage would help in a talk: over jump cuts, where something is named that
+    could be shown, and where one shot stands too long. You choose what to show there.
+
+    Each place has `start`, `end`, the `text` spoken under it and the `reasons`. Pick footage
+    that shows what is said: scan_folder lists files, scene_frames shows them,
+    search_transcripts finds what was said in them. Lay it over the speech with `place_with`:
+    append_clips, video only, on track 2, so the voice goes on underneath. Clips of the plan
+    whose source has no transcript count as B-roll already and are left alone.
+    """
+    if (plan_id is None) == (transcript_id is None):
+        raise ValueError("Pass plan_id or transcript_id (one of them).")
+    warnings: list[str] = []
+    jumps: list[float] = []
+    clear: list[tuple[float, float]] = []
+    if plan_id:
+        plan = store.load_plan(plan_id)
+        errors = roughcut.validate_plan(plan)["errors"]
+        if errors:
+            raise ValueError("Fix these plan errors first (edit_plan): " + "; ".join(errors))
+        by_source, language = {}, None
+        for path, tid in plan.transcript_ids.items():
+            data = transcripts.load_transcript(tid)
+            if data is None:
+                warnings.append(f"transcript {tid} of {Path(path).name} is no longer stored; "
+                                "run transcribe_audio on it again")
+                continue
+            by_source[path] = transcripts.transcript_segments(data)
+            language = language or data.get("language")
+        pieces, silent = captions.timeline_pieces(plan, by_source)
+        clear = broll.clip_ranges(plan, silent)
+        jumps = [j for j in broll.jump_cuts(plan) if not any(a <= j <= b for a, b in clear)]
+        times = "timeline"
+    else:
+        data = transcripts.require_transcript(transcript_id)
+        language = data.get("language")
+        pieces = [captions.Piece(u.start, u.end, u.text.strip())
+                  for s in transcripts.transcript_segments(data) for u in (s.words or [s])
+                  if u.text.strip()]
+        times = "source"
+    if not pieces:
+        raise ValueError("Nothing is said here that a transcript knows of. "
+                         + ("Use a plan from plan_from_transcript. " if plan_id else "")
+                         + " ".join(warnings))
+    slots = broll.suggest(pieces, jumps, clear, per_minute, min_seconds, max_seconds, intro_seconds,
+                          language=language)
+    out: dict[str, Any] = {
+        "times": times, "place_count": len(slots),
+        "places": [{"start": _r(s.start), "end": _r(s.end), "seconds": _r(s.end - s.start, 2),
+                    "text": s.text, "reasons": s.reasons} for s in slots]}
+    if plan_id:
+        out["jump_cuts"] = [_r(j) for j in jumps]
+        bare = [_r(j) for j in jumps if not any(s.start < j < s.end for s in slots)]
+        if bare:
+            out["jump_cuts_not_covered"] = bare
+    if slots and plan_id:
+        out["place_with"] = {"tool": "append_clips", "clips": [
+            {"source": "<file>", "in_seconds": 0, "duration_seconds": _r(slots[0].end - slots[0].start),
+             "track": 2, "media": "video", "record_seconds": _r(slots[0].start)}]}
+    elif slots:
+        out["note"] = ("These are the file's own seconds. Cut first (plan_from_transcript) and ask "
+                       "again with plan_id for places on the timeline.")
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
+# ────────────────────────────────────────────────────────────────────────────
 # Export
 # ────────────────────────────────────────────────────────────────────────────
 
@@ -1730,7 +2141,6 @@ def _write_reserved(target: Path, reserved: bool, write) -> Path:
 OutPath = Annotated[str | None, Field(description=(
     "Where to write. Omit for a default next to the source, numbered so it never replaces "
     "an existing file."))]
-Overwrite = Annotated[bool, Field(description="Replace out_path if it already exists.")]
 
 
 _MIXES: dict[str, dict[str, Any]] = {}   # finished mix_audio jobs, so a repeated call is not a new file
@@ -1800,6 +2210,440 @@ def mix_audio(
     job = _jobs.run(key, work, wait_seconds)
     if job["status"] == "running":
         return _job_running(job, "mixing", "mix_audio")
+    return {"status": "done", **job["result"]}
+
+
+_MADE: dict[str, dict[str, Any]] = {}   # finished file jobs, so a repeated call is not a new file
+
+
+def _source(path: str) -> Path:
+    src = Path(path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(path)
+    return src
+
+
+def _file_job(tool_name: str, doing: str, sources: list[Path], settings: list[Any], title: str, suffix: str,
+              out_path: str | None, overwrite: bool, wait_seconds: float, make) -> dict[str, Any]:
+    """Run ``make(target)`` in the background and return its result once the file is there.
+
+    The same call finds the running job, or the finished file while its sources are
+    unchanged. A failed job leaves no half-written file, and no source is ever written over.
+    """
+    stamp = [[str(s), s.stat().st_size, s.stat().st_mtime_ns] for s in sources]
+    key = f"{tool_name}-" + hashlib.sha1(json.dumps([stamp, settings, out_path]).encode()).hexdigest()[:14]
+    running = _jobs.is_running(key)
+    done = _MADE.get(key)
+    if done is not None and not running and Path(done["path"]).is_file():
+        return {"status": "done", **done}
+    target, final = Path(), Path()
+    if not running:
+        if out_path:
+            final = _explicit_output(out_path, overwrite)
+            if final.resolve() in sources:
+                raise ValueError(f"out_path is one of the sources; {tool_name} never writes over them.")
+            final.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            final = _default_output(str(sources[0]), title, suffix)
+        # Written beside its place and moved there when whole: a failure keeps what was there.
+        target = final.with_name(f".{final.stem}.{uuid.uuid4().hex[:6]}{final.suffix}")
+
+    def work(_report):
+        try:
+            result = make(target)
+            target.replace(final)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            if not out_path:
+                final.unlink(missing_ok=True)   # the empty file that reserved the name
+            raise
+        result["path"] = str(final)
+        result["next_step"] = f"import_media(paths=[{result['path']!r}]) puts it in Resolve's media pool."
+        _MADE[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, doing, tool_name)
+    return {"status": "done", **job["result"]}
+
+
+def _need_audio(src: Path, with_video: bool = False) -> None:
+    info = analyzers.probe_media(str(src))
+    if not info.audio_codec:
+        raise ValueError(f"{src.name} has no audio stream.")
+    if with_video and not info.video_codec:
+        raise ValueError(f"{src.name} has no video stream; set with_video false.")
+
+
+def _video_suffix(src: Path) -> str:
+    return src.suffix.lower() if src.suffix.lower() in (".mp4", ".m4v", ".mov", ".mkv") else ".mov"
+
+
+Strength = Literal["light", "normal", "strong"]
+Start = Annotated[float, Field(ge=0, description="Start in the source, seconds.")]
+End = Annotated[float | None, Field(description="End in the source, seconds. Omit for the end of the file.")]
+
+
+@tool(WRITE_FILES, title="Sync separate audio")
+def sync_audio(
+    video_path: Annotated[str, Field(description="The camera file, with its own sound.")],
+    audio_path: Annotated[str, Field(description="The recorder or phone file with the good sound.")],
+    with_video: Annotated[bool, Field(description=(
+        "Write the video with the good sound (picture copied). False: a WAV as long as the video."))] = True,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Replace a camera's sound with a separately recorded one, lined up by listening to both.
+
+    No clap or timecode needed, only the same sound in both files. `offset_seconds` is the
+    time in audio_path at the video's first frame. On takes of 30 s or more it also measures
+    whether the two clocks drift apart and corrects that. Files that do not match are
+    refused. The sources are never changed.
+    """
+    video, audio = _source(video_path), _source(audio_path)
+    _need_audio(video, with_video)
+    _need_audio(audio)
+
+    def make(target: Path) -> dict[str, Any]:
+        s = sound_sync.find(video, audio)
+        out = finishing.write_synced(video, audio, s, target, with_video)
+        length = analyzers.probe_media(str(video)).duration_seconds
+        have = analyzers.probe_media(str(audio)).duration_seconds
+        silent = max(0.0, -s.offset_seconds) + max(0.0, length - (have - s.offset_seconds))
+        out.update(offset_seconds=round(s.offset_seconds, 4), confidence=round(s.confidence, 2),
+                   drift_ms=round((s.speed - 1) * s.overlap_seconds * 1000, 1) if s.drift_checked else None)
+        if silent > 0.1:
+            out["warning"] = (f"The recorder did not run for {silent:.1f} s of the video; that part is silent.")
+        return out
+
+    return _file_job("sync_audio", "lining the sound up", [video, audio], [with_video], f"{video.stem} synced",
+                     _video_suffix(video) if with_video else ".wav", out_path, overwrite, wait_seconds, make)
+
+
+@tool(WRITE_FILES, title="Clean noisy audio")
+def clean_audio(
+    path: Annotated[str, Field(description="The video or audio with the noisy speech.")],
+    strength: Annotated[Strength, Field(description="strong can make voices sound hollow.")] = "normal",
+    hum_hz: Annotated[Literal[0, 50, 60], Field(description=(
+        "Mains hum to take out: 50 (Europe, Türkiye), 60 (the Americas), 0 none."))] = 0,
+    deess: Annotated[bool, Field(description="Soften sharp s sounds.")] = False,
+    with_video: Annotated[bool, Field(description="Write the video with the clean sound instead of a WAV.")] = False,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Take steady noise (hiss, fan, traffic, hum) and rumble out of a recording.
+
+    Works in Resolve Free, whose Voice Isolation is Studio-only. It removes steady noise, not
+    echo or other voices. The loudness stays: run mix_audio on the result for the final level.
+    Compare noise_floor_before_db and noise_floor_after_db, and have the user listen.
+    """
+    src = _source(path)
+    _need_audio(src, with_video)
+    return _file_job("clean_audio", "cleaning the sound", [src], [strength, hum_hz, deess, with_video],
+                     f"{src.stem} clean", _video_suffix(src) if with_video else ".wav", out_path, overwrite,
+                     wait_seconds,
+                     lambda target: finishing.clean(src, target, strength, hum_hz or None, deess, with_video))
+
+
+@tool(WRITE_FILES, title="Fill a vertical or square frame")
+def fill_frame(
+    path: str,
+    aspect: Literal["9:16", "4:5", "1:1", "16:9"] = "9:16",
+    mode: Annotated[Literal["blur", "crop"], Field(description=(
+        "blur: the whole picture over a blurred copy of itself. crop: cut to fill the frame."))] = "blur",
+    position: Annotated[float, Field(ge=0, le=1, description=(
+        "crop: which part to keep, 0 left, 0.5 middle, 1 right."))] = 0.5,
+    start_seconds: Start = 0.0,
+    end_seconds: End = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Turn a wide video into a vertical (Shorts, Reels, TikTok) or square one, or the other way
+    round: an H.264 .mp4, 1080 pixels on the short side, ready to upload or import.
+
+    For crop, look at the shot with grab_frames first and set position so the person stays
+    in. To reframe the open timeline instead, use make_format_version.
+    """
+    src = _source(path)
+    return _file_job("fill_frame", "filling the frame", [src], [aspect, mode, position, start_seconds, end_seconds],
+                     f"{src.stem} {aspect.replace(':', 'x')}", ".mp4", out_path, overwrite, wait_seconds,
+                     lambda target: finishing.fill_frame(src, target, aspect, mode, position, start_seconds,
+                                                         end_seconds))
+
+
+@tool(WRITE_FILES, title="Match one shot's colour to another")
+def match_color(
+    path: Annotated[str, Field(description="The shot to change.")],
+    reference_path: Annotated[str, Field(description="The shot (or a still) that looks right.")],
+    at_seconds: Annotated[float, Field(ge=0, description="Frame of path to compare.")] = 0.0,
+    reference_at_seconds: Annotated[float, Field(ge=0)] = 0.0,
+    strength: Annotated[float, Field(gt=0, le=1, description="1 = all the way.")] = 1.0,
+    make_lut: Annotated[bool, Field(description="Also write the correction as a .cube file for apply_lut.")] = False,
+) -> CallToolResult:
+    """Work out the colour correction that makes two shots look alike, and show it: reference,
+    shot and corrected shot side by side.
+
+    Pass `slope` and `offset` to grade_clips, or lut_path to apply_lut. Nothing in Resolve
+    changes here. It compares whole frames, so pick two that show the same place or light;
+    look at the picture before using the numbers.
+    """
+    shot, reference = _source(path), _source(reference_path)
+
+    def still(src: Path, at: float, folder: str) -> Path:
+        if src.suffix.lower() in (".jpg", ".jpeg", ".png"):
+            return src
+        frames, dropped, _ = frame_grab.extract_frames(str(src), [at], 640, 1, folder)
+        if not frames:
+            raise ValueError(f"No frame at {at:g} s in {src.name}: {_dropped_reason(dropped, 0)}")
+        return Path(frames[0].path)
+
+    with tempfile.TemporaryDirectory(prefix="resolve-pilot-match-") as tmp:
+        folders = [Path(tmp) / "shot", Path(tmp) / "reference"]
+        for folder in folders:
+            folder.mkdir()
+        a, b = still(shot, at_seconds, str(folders[0])), still(reference, reference_at_seconds, str(folders[1]))
+        m = color_match.match(a, b, strength)
+        header: dict[str, Any] = {
+            "ok": True, "slope": m.slope, "offset": m.offset,
+            "difference_before": m.distance_before, "difference_after": m.distance_after}
+        if m.limited:
+            header["warning"] = ("The shots are too far apart for a primary correction, so it was limited. "
+                                 "Compare two frames of the same place, or grade by eye.")
+        if make_lut:
+            target = _reserve(state_dir("luts") / f"{re.sub(r'[^A-Za-z0-9_-]+', '_', shot.stem) or 'shot'}_match.cube")
+            target.write_text(color_match.cube(m, f"{shot.stem} matched to {reference.stem}"), encoding="utf-8")
+            header["lut_path"] = str(target)
+        sheet = color_match.comparison(a, b, m, Path(tmp) / "comparison.jpg")
+        return _content(header, "reference | shot | corrected", sheet)
+
+
+@tool(WRITE_FILES, title="Make proxies")
+def make_proxies(
+    paths: Annotated[list[str], Field(min_length=1, max_length=500, description="Video files, or folders of them.")],
+    height: Annotated[int, Field(ge=240, le=2160)] = 720,
+    codec: Annotated[Literal["prores", "h264"], Field(description=(
+        "prores plays most smoothly; h264 is smaller."))] = "prores",
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Small copies of heavy footage (4K, H.265) for smooth editing, in a `Proxy` folder beside it.
+
+    Same name, length, frame rate and timecode as the originals. In Resolve: select the clips
+    in the media pool, right-click > Link Proxy Media. Proxies that are already there
+    are kept. Renders still use the originals.
+    """
+    files: list[Path] = []
+    for raw in paths:
+        p = Path(raw).expanduser().resolve()
+        if p.is_dir():
+            files += sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in _MEDIA_SUFFIXES
+                            and not f.name.startswith("."))
+        else:
+            files.append(_source(raw))
+    files = list(dict.fromkeys(files))
+    if not files:
+        raise ValueError("No video files there.")
+    key = "proxies-" + hashlib.sha1(json.dumps([[str(f) for f in files], height, codec]).encode()).hexdigest()[:14]
+
+    def work(report):
+        made, kept, failed = [], [], []
+        taken: set[Path] = set()
+        for n, src in enumerate(files):
+            report(n, len(files))
+            out = src.parent / "Proxy" / f"{src.stem}.mov"
+            if out in taken:   # clip.mp4 and clip.mov in one folder
+                failed.append({"path": str(src), "error": "another file with this name already has the proxy"})
+                continue
+            taken.add(out)
+            if out.is_file() and out.stat().st_mtime >= src.stat().st_mtime:
+                kept.append(str(out))
+                continue
+            tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:6]}.mov")
+            try:
+                out.parent.mkdir(exist_ok=True)
+                finishing.proxy(src, tmp, height, codec)
+                tmp.replace(out)
+                made.append(str(out))
+            except Exception as e:   # one unreadable file does not stop the rest
+                tmp.unlink(missing_ok=True)
+                failed.append({"path": str(src), "error": _explain(e)})
+        return {"ok": not failed, "made": made, "already_there": kept, "failed": failed}
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        return {**_job_running(job, "making proxies", "make_proxies"), "progress": job["progress"]}
+    return {"status": "done", **job["result"]}
+
+
+@tool(WRITE_FILES, title="Convert or shift subtitles")
+def convert_subtitles(
+    path: Annotated[str, Field(description="An .srt or .vtt file.")],
+    to: Annotated[Literal["srt", "vtt", "txt"], Field(description="txt: the text alone.")] = "srt",
+    shift_seconds: Annotated[float, Field(description="Move every subtitle; negative is earlier.")] = 0.0,
+    from_fps: Annotated[float | None, Field(gt=0, description=(
+        "With to_fps: subtitles made for a video at this rate, now played at to_fps."))] = None,
+    to_fps: Annotated[float | None, Field(gt=0)] = None,
+    max_chars_per_line: Annotated[int, Field(ge=0, description="Wrap lines; 0 keeps them.")] = 0,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+) -> dict[str, Any]:
+    """Convert a finished subtitle file between SRT and WebVTT, move it, or fit it to another
+    frame rate. Overlapping subtitles are cut to the next one's start.
+
+    `too_fast` numbers the ones shown too briefly to read. add_subtitles puts an SRT on the
+    timeline.
+    """
+    if (from_fps is None) != (to_fps is None):
+        raise ValueError("Give both from_fps and to_fps, or neither.")
+    src = _source(path)
+    cues, dropped = subtitles.retime(subtitles.read(src), shift_seconds, from_fps / to_fps if from_fps else 1.0)
+    if not cues:
+        raise ValueError("shift_seconds moves every subtitle before the start.")
+    cues, fixed = subtitles.untangle(cues)
+    if max_chars_per_line:
+        cues = srt_export.wrap_cues(cues, max_chars_per_line)
+    if out_path:
+        target, reserved = _explicit_output(out_path, overwrite), False
+        if target.resolve() == src:
+            raise ValueError("out_path is the source; convert_subtitles never writes over it.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target, reserved = _default_output(str(src), src.stem, f".{to}"), True
+
+    def save(where: Path) -> Path:
+        where.write_text(subtitles.write(cues, to), encoding="utf-8")
+        return where
+
+    _write_reserved(target, reserved, save)
+    return {"ok": True, "path": str(target), "subtitles": len(cues), "dropped_before_start": dropped,
+            "overlaps_fixed": fixed, "too_fast": subtitles.too_fast(cues)[:50],
+            "first": round(cues[0].start, 3), "last": round(cues[-1].end, 3)}
+
+
+_SHORTS: dict[str, dict[str, Any]] = {}   # finished make_shorts jobs, so a repeat is not a new file
+
+
+@tool(WRITE_FILES, title="Make finished Shorts")
+def make_shorts(
+    transcript_id: Annotated[str | None, Field(description="From transcribe_audio, with make.")] = None,
+    make: Annotated[list[ShortIn] | None, Field(min_length=1, max_length=20, description=(
+        "The stretches to make, as in find_shorts."))] = None,
+    plan_ids: Annotated[list[str] | None, Field(min_length=1, max_length=20, description=(
+        "Instead: plans from find_shorts or plan_from_transcript, e.g. after edit_plan."))] = None,
+    mode: Annotated[Literal["blur", "crop"], Field(description=(
+        "As in fill_frame. blur: the whole picture over a blurred copy. crop: cut to fill."))] = "blur",
+    position: Annotated[float, Field(ge=0, le=1, description=(
+        "crop: which part to keep, 0 left, 0.5 middle, 1 right."))] = 0.5,
+    captions_style: Annotated[Literal["color", "box", "none"], Field(description=(
+        "How the spoken word is lit, as in make_word_captions."))] = "color",
+    max_words: Annotated[int, Field(ge=1, le=12, description="Words on screen at once.")] = 4,
+    uppercase: bool = False,
+    music_path: Annotated[str | None, Field(description="Music to lay under it, quieter while someone speaks.")] = None,
+    max_pause_seconds: Annotated[float | None, Field(ge=0, le=10, description=(
+        "With make: shorten longer pauses to this. null leaves them."))] = 0.5,
+    target: Literal["shorts", "reels", "tiktok"] = "shorts",
+    out_dir: Annotated[str | None, Field(description="Default: a Shorts folder beside the source.")] = None,
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Finished vertical videos from a long talk in one call: cut, 1080x1920, word-by-word captions,
+    -14 LUFS, checked for upload. Needs no Resolve. Choose the stretches with find_shorts first.
+
+    Each Short comes with `path`, `plan_id` and what check_delivery found; one that fails
+    does not stop the others (`error`). Takes a few times as long as the Shorts play: on
+    status='running' call again with the same arguments. Look at each with read_video
+    or grab_frames before calling it done. For crop, set position so the speaker stays in;
+    Shorts that need another position go in a call of their own. To change a cut, edit_plan
+    its plan_id and pass plan_ids. To finish one in Resolve instead, see the
+    resolve-shorts guide.
+    """
+    if (make is None) == (plan_ids is None) or (make is None) != (transcript_id is None):
+        raise ValueError("Pass transcript_id with make, or plan_ids alone.")
+    music = _source(music_path) if music_path else None
+    if music:
+        _need_audio(music)
+    if plan_ids:
+        chosen = [(pid, store.load_plan(pid)) for pid in dict.fromkeys(plan_ids)]
+        for pid, plan in chosen:
+            if errors := roughcut.validate_plan(plan)["errors"]:
+                raise ValueError(f"Fix the errors of {pid} first (edit_plan): " + "; ".join(errors))
+    else:
+        data = transcripts.require_transcript(transcript_id)
+        chosen = [(None, plan) for plan, _ in _cut_shorts(data, make, max_pause_seconds)]
+    for _, plan in chosen:
+        shorts_video.refuse(plan)
+    key = "shorts-" + hashlib.sha1(repr([
+        [(pid, plan.to_dict()) for pid, plan in chosen], mode, position, captions_style, max_words, uppercase,
+        str(music), target, out_dir]).encode()).hexdigest()[:14]
+    done = _SHORTS.get(key)
+    if done is not None and not _jobs.is_running(key) and all(Path(s["path"]).is_file() for s in done["shorts"]):
+        return {"status": "done", **done}
+
+    def one(pid: str, plan: roughcut.RoughCutPlan) -> dict[str, Any]:
+        said, style = None, None
+        if captions_style != "none":
+            said = _spoken_words(pid, None, [])
+            w, h = finishing.FRAMES[shorts_video.ASPECT]
+            style = word_captions.Style(
+                width=w, height=h, fps=plan.fps, style=captions_style, max_words=max_words, uppercase=uppercase,
+                highlight=(1.0, 0.85, 0.0) if captions_style == "color" else (0.95, 0.35, 0.2),
+                language=said["language"])
+        folder = Path(out_dir).expanduser() if out_dir else Path(plan.clips[0].source_path).parent / "Shorts"
+        if not out_dir and not os.access(folder if folder.is_dir() else folder.parent, os.W_OK):
+            folder = state_dir("exports")
+        slug = re.sub(r"[^\w\-]+", "_", plan.title).strip("_") or "short"
+        final = _write_reserved(_reserve(folder / f"{slug}.mp4"), True, lambda p: shorts_video.render(
+            plan, p, said and said["pieces"], said["until"] if said else 0.0, style, mode, position, music, target))
+        if said and said["warnings"]:
+            final["caption_warnings"] = said["warnings"]
+        return final
+
+    def work(report) -> dict[str, Any]:
+        rows, failure = [], None
+        for n, (pid, plan) in enumerate(chosen):
+            report(n, len(chosen))
+            pid = pid or store.save_plan(plan)
+            row: dict[str, Any] = {"title": plan.title, "plan_id": pid}
+            try:
+                row.update(one(pid, plan))
+            except Exception as e:   # one bad Short does not take the others with it
+                failure, row["error"] = e, _explain(e)
+            rows.append(row)
+        made = sum("path" in r for r in rows)
+        if not made:
+            raise failure
+        result = {"ok": made == len(rows), "made": made, "shorts": rows, "next_step": (
+            "Look at each with read_video(path) or grab_frames(path), then show the user the files.")}
+        if result["ok"]:
+            _SHORTS[key] = result
+        return result
+
+    job = _jobs.run(key, work, wait_seconds)
+    if job["status"] == "running":
+        finished, total = job["progress"] or [0, len(chosen)]
+        return {**_job_running(job, "making the Shorts", "make_shorts"), "finished": finished, "shorts": total}
+    return {"status": "done", **job["result"]}
+
+
+@tool(READ, title="Check a finished video before upload")
+def check_delivery(
+    path: Annotated[str, Field(description="The rendered file.")],
+    target: Literal["youtube", "shorts", "reels", "tiktok"] = "youtube",
+    wait_seconds: JobWait = 45.0,
+) -> dict[str, Any]:
+    """Check a rendered video before it is uploaded: shape, size, codec, length, loudness, true
+    peak, silence, black at the start or end, sound and picture of different lengths.
+
+    `ready` is false only for real problems; `warnings` are worth a look. Each entry says
+    what was found and how to fix it. Platform limits are as known in 2026-10.
+    """
+    src = _source(path)
+    job = _analysis_job("delivery", str(src), [target], lambda: delivery.check(src, target),
+                        lambda r: r, lambda r: r, wait_seconds)
+    if job["status"] == "running":
+        return _job_running(job, "checking", "check_delivery")
     return {"status": "done", **job["result"]}
 
 
@@ -1890,9 +2734,9 @@ def _export_plan_srt(plan_id: str, transcript_ids: list[str], out_path: str | No
     return out
 
 
-def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars_per_line: int = 42,
-               max_lines: int = 2) -> tuple[list[srt_export.SrtCue], dict[str, Any], list[str]]:
-    """(captions on the plan's timeline, captions.plan_captions report, warnings)."""
+def _plan_transcripts(plan: roughcut.RoughCutPlan,
+                      transcript_ids: list[str]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """(stored transcript per source of the plan, warnings)."""
     warnings: list[str] = []
     by_source: dict[str, dict[str, Any]] = {}
     for path, tid in plan.transcript_ids.items():
@@ -1905,14 +2749,25 @@ def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars
     for tid in transcript_ids:  # explicit ones win over what the plan remembers
         data = transcripts.require_transcript(tid)
         by_source[captions.source_key(data["source_path"])] = data
+    return by_source, warnings
+
+
+def _no_transcript_warning(plan: roughcut.RoughCutPlan, missing: list[int]) -> str:
+    names = sorted({Path(plan.clips[i].source_path).name for i in missing})
+    return (f"{len(missing)} clip(s) have no transcript and get no captions "
+            f"({', '.join(names)}); transcribe_audio them and pass transcript_ids")
+
+
+def _plan_cues(plan: roughcut.RoughCutPlan, transcript_ids: list[str], max_chars_per_line: int = 42,
+               max_lines: int = 2) -> tuple[list[srt_export.SrtCue], dict[str, Any], list[str]]:
+    """(captions on the plan's timeline, captions.plan_captions report, warnings)."""
+    by_source, warnings = _plan_transcripts(plan, transcript_ids)
     cues, report = captions.plan_captions(
         plan, {k: transcripts.transcript_segments(d) for k, d in by_source.items()},
         max_chars_per_line=max_chars_per_line, max_lines=max_lines)
     missing = report["clips_without_transcript"]
     if 0 < len(missing) < len(plan.clips):
-        names = sorted({Path(plan.clips[i].source_path).name for i in missing})
-        warnings.append(f"{len(missing)} clip(s) have no transcript and get no captions "
-                        f"({', '.join(names)}); transcribe_audio them and pass transcript_ids")
+        warnings.append(_no_transcript_warning(plan, missing))
     if cues and not report["word_level"]:
         warnings.append("a transcript has no word timings, so its captions move per segment "
                         "and cuts inside a segment are not followed; transcribe_audio again "
@@ -2208,6 +3063,233 @@ def import_media(
                            channel, timeout=45.0 + 5.0 * len(full))
 
 
+MediaPoolIds = Annotated[list[str] | None, Field(min_length=1, max_length=1000, description=(
+    "media_pool_id of the clips, from media_pool."))]
+
+
+def _pool_rows(channel: str, **args: Any) -> dict[str, Any]:
+    """The media pool's clips as media_pool.lua reads them, over a live channel."""
+    out = control.perform(lua_lib.snippet_media_pool("read", **args), None, channel, timeout=55.0)
+    if not out.get("ok"):
+        raise ValueError(out.get("error") or "Resolve did not list the media pool")
+    return out
+
+
+def _pool_row(r: dict[str, Any]) -> dict[str, Any]:
+    row = {"media_pool_id": r.get("id"), "name": r.get("name"), "bin": r.get("bin")}
+    for key in ("path", "type", "used", "why", "metadata", "flags", "proxy"):
+        if r.get(key) not in (None, []):
+            row[key] = r[key]
+    if r.get("frames") and r.get("fps"):
+        row["seconds"] = _r(r["frames"] / r["fps"], 1)
+    return row
+
+
+@tool(READ, title="Media pool clips")
+def media_pool(
+    find: Annotated[Literal["all", "unused", "missing", "duplicates"], Field(description=(
+        "unused: on no timeline. missing: the file is gone. duplicates: the same file twice, or "
+        "a copy of it from another folder."))] = "all",
+    bin: Annotated[str | None, Field(description="Only this bin and those below it, e.g. 'B-roll/Day 1'.")] = None,
+    media_pool_ids: MediaPoolIds = None,
+    query: Annotated[str | None, Field(description="Only names that contain this.")] = None,
+    include_metadata: Annotated[bool, Field(description="Also metadata, flags and the linked proxy.")] = False,
+    offset: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=500)] = 100,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List the media pool's clips with bin, file and whether a timeline uses them, or find unused,
+    missing and duplicate ones. Follow next_offset. Read `note` before calling a clip unused.
+
+    Unused means on none of the project's timelines. Clips inside compound or multicam clips
+    cannot be seen from outside; `note` says when there are any. Sound synced to a picture may
+    also show as unused. Missing is checked on this machine's disks, so an unplugged drive
+    counts; `missing_folders` shows which folders the files were in. Duplicates come in groups:
+    "same file" is one file in the pool more than once, "copy" the same name, length and size
+    in bytes from another place. Nothing is changed: edit_media_pool(action="move") puts what
+    was found into a bin of its own.
+    """
+    if media_pool_ids is not None and bin is not None:
+        raise ValueError("Choose clips by media_pool_ids or by bin, not both")
+    if control.choose_channel(channel, studio_supported=False) == "manual":
+        out = control.perform(lua_lib.snippet_media_pool("read", media_pool_ids, bin, print_rows=True),
+                              None, "manual")
+        out["note"] += (" It prints one line per clip (id | name | bin | use | status | file), up to 200. "
+                        "find, query and include_metadata need a live connection.")
+        return out
+    # Without metadata first: it is read for the clips of the answer only.
+    read = _pool_rows(channel, ids=media_pool_ids, bin=bin)
+    rows = [r for r in read["clips"] if not query or query.casefold() in (r.get("name") or "").casefold()]
+    out: dict[str, Any] = {"channel": read["channel"], "ok": True, "find": find, "in_scope": len(rows)}
+    if find == "duplicates":
+        found: list[Any] = pool.duplicates(rows)
+    elif find == "missing":
+        found = pool.missing(rows)
+        folders: dict[str, int] = {}
+        for r in found:
+            folder = re.sub(r"[\\/][^\\/]*$", "", r["path"])
+            folders[folder] = folders.get(folder, 0) + 1
+        out["missing_folders"] = [{"folder": f, "clips": n} for f, n in sorted(folders.items())[:50]]
+    elif find == "unused":
+        # Timelines, compound clips and titles have no file; they are not footage.
+        found = [r for r in rows if r.get("path") and not r.get("used")]
+        notes = [f"{read['timelines']} timeline(s) were looked through."]
+        if read.get("sealed"):
+            notes.append(f"{read['sealed']} compound, multicam or Fusion clip(s) lie on them whose "
+                         "contents cannot be seen: a clip used only inside one may be listed here.")
+        out["note"] = " ".join(notes)
+    else:
+        found = rows
+    page = found[offset:offset + limit]
+    out["total"] = len(found)
+    if offset + limit < len(found):
+        out["next_offset"] = offset + limit
+    shown = [r for g in page for r in g["clips"]] if find == "duplicates" else page
+    if include_metadata and shown:
+        ids = [r["id"] for r in shown if r.get("id")]
+        more = {r["id"]: r for r in _pool_rows(channel, ids=ids, usage=False, metadata=[])["clips"]}
+        for r in shown:
+            r.update({k: more[r["id"]].get(k) for k in ("metadata", "flags", "proxy") if r.get("id") in more})
+    if find == "duplicates":
+        out["groups"] = [{"kind": g["kind"], "clips": [_pool_row(r) for r in g["clips"]]} for g in page]
+    else:
+        out["clips"] = [_pool_row(r) for r in page]
+    return out
+
+
+class MetadataValue(BaseModel):
+    field: str = Field(min_length=1, description=(
+        "Resolve's own field name, in English: Scene, Shot, Take, Keywords, Description, Comments, Camera #."))
+    value: str = Field(description="Empty clears the field.")
+
+
+@tool(EDIT_RESOLVE, title="Organize the media pool")
+def edit_media_pool(
+    action: Annotated[Literal["set", "move", "sort", "link_proxy", "unlink_proxy"], Field(description=(
+        "set: metadata and flags. move: into bin. sort: into bins by date or camera. "
+        "link_proxy: from proxy_path."))],
+    media_pool_ids: MediaPoolIds = None,
+    from_bin: Annotated[str | None, Field(description=(
+        "Instead of ids: every clip in this bin and those below it. sort and link_proxy take the "
+        "whole pool without either."))] = None,
+    metadata: Annotated[list[MetadataValue] | None, Field(description="set: fields to write.")] = None,
+    add_flags: Annotated[list[str] | None, Field(description="set: flag colors, e.g. ['Green'].")] = None,
+    clear_flags: Annotated[bool, Field(description="set: take all flags off first.")] = False,
+    bin: Annotated[str | None, Field(description=(
+        "move: the target, e.g. 'Unused'. sort: the bin to make the new ones in (default: the root). "
+        "Created when missing."))] = None,
+    by: Annotated[list[Literal["date", "camera"]] | None, Field(max_length=2, description=(
+        "sort: ['date'], ['camera'], or both for bins in bins, in that order."))] = None,
+    proxy_path: Annotated[str | None, Field(description=(
+        "link_proxy: a folder whose files carry the clips' names, or for one clip the proxy file."))] = None,
+    preview: Annotated[bool, Field(description=(
+        "sort, and link_proxy from a folder: only show what would happen. Pass false to do it."))] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Write clip metadata and flags, put clips into bins, sort them by date or camera, link or
+    unlink proxies. sort and folder proxies only show the plan until preview=false. No clip or
+    file is deleted.
+
+    Every clip is read back and comes with `ok`; set also returns what a field held `before`,
+    move and sort the bin a clip came `from`, so a change can be taken back.
+
+    sort uses the recording time and camera model in each file. A camera number or type set in
+    Resolve ("Camera #", "Camera Type") goes before the model. Without a recording time
+    the file's own date counts (`dated_by_file_time`): on copied files that is often the day of
+    the copy, so check those. Timelines and compound clips stay where they are.
+
+    link_proxy looks through the folder and those below it for files with the clip's name, also
+    with "_proxy" at the end. A clip is left out and named under `unclear` when several fit or
+    the length differs. It does not make proxy files.
+    """
+    if media_pool_ids is not None and from_bin is not None:
+        raise ValueError("Choose clips by media_pool_ids or by from_bin, not both")
+    chosen: dict[str, Any] = {"ids": media_pool_ids, "bin": from_bin}
+    if action == "set":
+        return control.perform(lua_lib.snippet_media_pool(
+            "set", **chosen, metadata=[m.model_dump() for m in metadata or []], flags=add_flags,
+            clear_flags=clear_flags), None, channel, timeout=55.0)
+    if action == "unlink_proxy":
+        return control.perform(lua_lib.snippet_media_pool("unlink_proxy", **chosen), None, channel, timeout=55.0)
+    if action == "move":
+        if not bin or (media_pool_ids is None and from_bin is None):
+            raise ValueError("move needs bin, and media_pool_ids or from_bin")
+        ids = media_pool_ids
+        if ids is None:
+            _needs_live(channel, "move with from_bin")
+            ids = [r["id"] for r in _pool_rows(channel, **chosen, usage=False)["clips"]]
+            if not ids:
+                raise ValueError(f"The bin '{from_bin}' has no clips")
+        return control.perform(lua_lib.snippet_media_pool("move", moves=[{"bin": bin, "ids": ids}]),
+                               None, channel, timeout=55.0)
+
+    if action == "link_proxy":
+        if not proxy_path:
+            raise ValueError("link_proxy needs proxy_path: a folder, or the proxy file of one clip")
+        source = Path(proxy_path).expanduser().resolve()
+        if not source.exists():
+            raise FileNotFoundError(str(source))
+        if source.is_file():
+            if not media_pool_ids or len(media_pool_ids) != 1:
+                raise ValueError("A single proxy file needs exactly one id in media_pool_ids")
+            return control.perform(lua_lib.snippet_media_pool(
+                "link_proxy", links=[{"id": media_pool_ids[0], "path": str(source)}]), None, channel)
+        _needs_live(channel, "link_proxy from a folder")
+        rows = _pool_rows(channel, **chosen, usage=False)["clips"]
+        found = _pool_job(["proxy", str(source), preview], rows,
+                          lambda report: pool.match_proxies(rows, source, lambda ps: pool.probe_all(ps, report)))
+        if found.get("status") == "running":
+            return found
+        plan = {"unclear": found["unclear"][:50], "unclear_count": len(found["unclear"]),
+                "unmatched": found["unmatched"][:50], "unmatched_count": len(found["unmatched"])}
+        if preview or not found["links"]:
+            return {"ok": True, "preview": True, "would_link": len(found["links"]), "links": found["links"][:50],
+                    **plan, "next_step": "Call again with preview=false to link them." if found["links"]
+                    else "No file fits a clip by name: nothing to link."}
+        return {**control.perform(lua_lib.snippet_media_pool("link_proxy", links=found["links"]),
+                                  None, channel, timeout=55.0), **plan}
+
+    if not by:
+        raise ValueError("sort needs by: ['date'], ['camera'] or both")
+    _needs_live(channel, "sort")
+    order, under = list(dict.fromkeys(by)), lua_lib.normalize_bin(bin)
+    rows = _pool_rows(channel, **chosen, usage=False,
+                      metadata=[*pool.CAMERA_FIELDS, *pool.DATE_FIELDS])["clips"]
+    found = _pool_job(["sort", order, under, preview], rows, lambda report: pool.sort_plan(
+        rows, order, under, pool.probe_all([r["path"] for r in rows if r.get("path")], report)))
+    if found.get("status") == "running":
+        return found
+    moves, unsure = found["moves"], found["dated_by_file_time"]
+    plan = {"bins": pool.bin_summary(moves), "already_there": found["already_there"],
+            "without_file": found["without_file"], "dated_by_file_time": unsure[:20],
+            "dated_by_file_time_count": len(unsure)}
+    if preview or not moves:
+        return {"ok": True, "preview": True, "would_move": sum(map(len, moves.values())), **plan,
+                "next_step": "Show the user the bins, then call again with preview=false." if moves
+                else "Every clip is already in its bin."}
+    done = control.perform(lua_lib.snippet_media_pool(
+        "move", moves=[{"bin": b, "ids": [r["id"] for r in rs]} for b, rs in moves.items()]),
+        None, channel, timeout=55.0)
+    return {**done, **plan}
+
+
+def _needs_live(channel: str, what: str) -> None:
+    if control.choose_channel(channel, studio_supported=False) == "manual":
+        raise ValueError(f"{what} reads the media pool first, so it needs a live connection to "
+                         "Resolve: see setup_bridge.")
+
+
+def _pool_job(kind: list[Any], rows: list[dict[str, Any]], work) -> dict[str, Any]:
+    """Looking into hundreds of files can take longer than a client waits for one call."""
+    key = hashlib.sha1(json.dumps([kind, rows], sort_keys=True).encode()).hexdigest()[:14]
+    job = _jobs.run(f"media-pool-{key}", work, 40.0)
+    if job["status"] == "done":
+        return job["result"]
+    done, total = job["progress"] or [0, len(rows)]
+    return {"status": "running", "files_done": done, "files": total, "elapsed_seconds": job["elapsed_seconds"],
+            "next_step": "Still reading the files. Call edit_media_pool again with the same arguments."}
+
+
 class ClipIn(BaseModel):
     source: str | None = Field(None, description=(
         "Absolute media file path. Imported into the current bin if it is not in the media pool yet."))
@@ -2244,6 +3326,9 @@ def append_clips(
     new_timeline_fps: Annotated[float | None, Field(gt=0, le=120, description=(
         "Frame rate for the new timeline; default: the project's. Read back in timeline.fps. "
         "If Resolve does not keep that rate, the call fails and nothing is appended."))] = None,
+    close_gaps: Annotated[bool, Field(description=(
+        "Clips placed with record_seconds one right after the other touch, whatever the frame "
+        "rates round to; `moved_frames` counts from the asked place and can add up over many."))] = False,
     channel: Channel = "auto",
 ) -> dict[str, Any]:
     """Append source ranges to a timeline. Check placement warnings. Use add_subtitles for SRT files.
@@ -2258,9 +3343,9 @@ def append_clips(
          "in_seconds": c.in_seconds, "out_seconds": c.out_seconds, "duration_seconds": c.duration_seconds,
          "track": c.track, "media": c.media, "record_seconds": c.record_seconds}
         for c in clips or []])
-    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps)
+    code = lua_lib.snippet_append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps)
     return control.perform(
-        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps),
+        code, lambda: _studio().append_clips(rows, timeline, new_timeline, new_timeline_fps, close_gaps),
         channel, timeout=45.0 + 10.0 * len(rows))
 
 
@@ -2598,6 +3683,88 @@ def move_clips(
         lua_lib.snippet_move_clips(indices, track, track_type, start_seconds, to_track, linked), None, channel)
 
 
+@tool(EDIT_RESOLVE, title="Shift the rest of the timeline")
+def ripple_shift(
+    from_seconds: Annotated[float, Field(ge=0, description=(
+        "Clips that start here or later move, from the timeline start."))],
+    by_seconds: Annotated[float, Field(description="How far: positive = later, negative = earlier.")],
+    tracks: Annotated[list[str] | None, Field(description=(
+        'Only these tracks, e.g. ["V1", "A1"]. Default: all video and audio tracks.'))] = None,
+    linked: Annotated[bool, Field(description=(
+        "Take linked sound / picture along, also from other tracks or from before from_seconds."))] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Make room in the edit, or close a gap: every clip from a point on moves by the same time,
+    grades, effects and titles included (Resolve 21.1.2+). Markers and captions stay behind, and
+    transitions can be lost: read `captions_left` and `transitions_lost`.
+
+    A clip that starts earlier and runs across the point stays. Nothing is overwritten: when a
+    clip that stays is in the way, or a track is locked, nothing moves (`occupied_by`). Markers
+    and captions stay (`captions_left`). `transitions_lost` counts transitions that went.
+    """
+    return control.perform(
+        lua_lib.snippet_ripple_shift(from_seconds, by_seconds, tracks, linked), None, channel, timeout=55.0)
+
+
+@tool(DESTRUCTIVE, title="Group clips: link, unlink, compound")
+def group_clips(
+    action: Literal["link", "unlink", "compound"],
+    clips: Annotated[list[str], Field(min_length=1, description=(
+        "Track and 0-based index as get_resolve_state(include_clips=true) lists them, e.g. "
+        "['V1:0', 'A1:0']."))],
+    name: Annotated[str | None, Field(description="compound: its name.")] = None,
+    linked: Annotated[bool, Field(description="compound: take the linked sound / picture along.")] = True,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Link clips so they are edited together, take links apart, or wrap clips in one compound
+    clip. No call here undoes a compound: checkpoint first. Indices change afterwards.
+
+    unlink takes a clip's whole link apart, so naming its picture is enough. compound refuses
+    when other clips lie between the chosen ones on their tracks (`in_between`).
+    """
+    return control.perform(lua_lib.snippet_group_clips(action, clips, name, linked), None, channel)
+
+
+@tool(DESTRUCTIVE, title="Alternative takes of a clip")
+def clip_takes(
+    index: Annotated[int, Field(ge=0, description="0-based clip index on the track.")],
+    track: Annotated[int, Field(ge=1)] = 1,
+    action: Literal["list", "add", "select", "delete", "finalize"] = "list",
+    source: Annotated[str | None, Field(description="add: absolute path of the other take.")] = None,
+    media_pool_id: Annotated[str | None, Field(description="add: instead of source.")] = None,
+    in_seconds: Annotated[float, Field(ge=0, description="add: where the take starts in its file.")] = 0.0,
+    out_seconds: Annotated[float | None, Field(gt=0, description="add: default as long as the clip.")] = None,
+    take: Annotated[int | None, Field(ge=1, description="select / delete: number from list, from 1.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Keep several takes of one shot in the same place of the edit and switch between them.
+    finalize drops all but the selected take: confirm with the user first.
+
+    `selected_take` says which one is in the edit after the call, `was` that the clip's length
+    changed, `others_changed` that other clips did. Look at it with timeline_frames.
+    """
+    full = _existing_file(source) if source else None
+    return control.perform(
+        lua_lib.snippet_clip_takes(index, track, action, full, media_pool_id, in_seconds, out_seconds, take),
+        None, channel)
+
+
+@tool(EDIT_RESOLVE, title="In and out marks")
+def mark_in_out(
+    action: Literal["get", "set", "clear"] = "get",
+    start_seconds: Annotated[float | None, Field(ge=0, description="In mark, from the timeline start.")] = None,
+    end_seconds: Annotated[float | None, Field(gt=0, description="Out mark; the range ends here.")] = None,
+    kind: Literal["all", "video", "audio"] = "all",
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Read, set or clear the timeline's in and out marks, e.g. a range the user marked in
+    Resolve. To render it, pass its in_seconds / out_seconds to queue_render.
+
+    A side left out of set keeps its mark, or the timeline's own start / end.
+    """
+    return control.perform(lua_lib.snippet_mark_in_out(action, start_seconds, end_seconds, kind), None, channel)
+
+
 class TrackChange(BaseModel):
     track_type: Literal["video", "audio", "subtitle"]
     index: int = Field(ge=1, description="Track number (V1 / A1 = 1).")
@@ -2795,6 +3962,66 @@ def queue_render(
         (lambda: _studio().render_current_timeline(preset, target_dir, custom_name, start)) if simple else None,
         channel,
     )
+
+
+_VERSION_FILE = re.compile(r"_(16x9|9x16|4x5|1x1)(_\d+)?$", re.I)
+
+
+def _rendered_stems(target_dir: str, recipe: str, own: bool) -> list[str]:
+    """Names in target_dir a new render could write over. Without the timeline's own shape in
+    the request only names ending like a version (cut_9x16) matter: Lua text stays short."""
+    ext = "." + lua_lib.RENDER_RECIPES[recipe]["format"]
+    folder = Path(target_dir).expanduser()
+    files = folder.iterdir() if folder.is_dir() else ()
+    # macOS can hand names back decomposed; the timeline's name comes composed.
+    stems = (unicodedata.normalize("NFC", f.stem) for f in files if f.suffix.lower() == ext)
+    return sorted(x for x in stems if own or _VERSION_FILE.search(x))
+
+
+@tool(EDIT_RESOLVE, title="Render versions (16:9, 9:16, 1:1)")
+def render_versions(
+    aspects: Annotated[list[Literal[(*lua_lib.ASPECTS, "timeline")]] | None, Field(  # type: ignore[valid-type]
+        min_length=1, description="Default 16:9, 9:16 and 1:1. timeline = its own shape.")] = None,
+    recipe: Annotated[Literal[tuple(lua_lib.RENDER_RECIPES)], Field(description=(  # type: ignore[valid-type]
+        "web: H.264, 1080 short side. web-4k: 2160. review: 720. master: ProRes 422 HQ, timeline size."))] = "web",
+    target_dir: str = "~/Desktop/Renders",
+    name: Annotated[str | None, Field(description="File name start; default the timeline's name.")] = None,
+    fill: Annotated[bool, Field(description="Centre-crop into the new shape; false = black bars.")] = True,
+    start: Annotated[bool, Field(description="Start rendering right away (then render_status).")] = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Queue the current timeline in several picture shapes with one call. A shape it does not have
+    gets a copy of the timeline ('Cut 9x16'); an existing copy is used as it is (`reused`), so
+    later edits are missing there. Every call adds jobs: check render_status before retrying.
+
+    Crops are centred. For care, call it with start=false, look at each copy with
+    timeline_frames, reframe with set_clip_properties, redo the titles in `recheck_graphics`,
+    then render those jobs. To renew a copy, rename or delete it first. Files that exist
+    are not written over: the new name gets a number. The open timeline stays the current one.
+    """
+    taken = _rendered_stems(target_dir, recipe, "timeline" in (aspects or []))
+    return control.perform(
+        lua_lib.snippet_render_versions(aspects, recipe, target_dir, name, fill, start, taken),
+        None, channel, timeout=55.0)
+
+
+@tool(DESTRUCTIVE, title="Render queue and presets")
+def manage_renders(
+    action: Annotated[Literal["presets", "save_preset", "delete", "clear", "stop"], Field(description=(
+        "presets: Resolve's own and the recipes of render_versions. save_preset: keep the current "
+        "Deliver settings as name."))] = "presets",
+    job_ids: Annotated[list[str] | None, Field(description="delete: ids from render_status.")] = None,
+    which: Annotated[Literal["finished", "all"], Field(description=(
+        "clear: only done, failed and cancelled jobs, or every one."))] = "finished",
+    name: Annotated[str | None, Field(description="save_preset: a new name.")] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List or save render presets, take jobs out of the render queue, or stop rendering. The
+    queue may hold the user's own jobs: confirm before delete, which='all' or stop.
+
+    Rendered files stay on disk. Nothing is removed while Resolve renders.
+    """
+    return control.perform(lua_lib.snippet_manage_renders(action, job_ids, which, name), None, channel)
 
 
 @tool(_hints(read_only=False, idempotent=True), title="Open page")
@@ -3152,6 +4379,30 @@ def add_title(
         None, channel, timeout=45.0)
 
 
+@tool(EDIT_RESOLVE, title="Duplicate a title")
+def duplicate_title(
+    index: Annotated[int, Field(ge=0, description=(
+        "0-based clip index on the track, as get_resolve_state(include_clips=true) lists it."))],
+    start_seconds: Annotated[float, Field(ge=0, description="Where the copy starts, from the timeline start.")],
+    track: Annotated[int, Field(ge=1, description="Video track the title is on.")] = 2,
+    to_track: Annotated[int | None, Field(ge=2, description=(
+        "Video track for the copy; omit for the lowest free one above V1 (added if needed)."))] = None,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Lay a copy of a title that is on the timeline down at another time, without moving or
+    cutting anything else. If `shared` is set (add_title's compounds), changing the words of one
+    changes both. If `check_before_retry` is set, inspect that track before trying again.
+
+    A native title, template or generator (`native`) comes with its animation and Inspector
+    settings, and the copy is changed by itself with set_fusion_inputs (Resolve 21.2.1+; it
+    has to end within the timeline). A compound title of add_title is laid down again from the
+    media pool (`shared`): changing the words of one changes both. `not_copied` names Inspector
+    settings that did not come along. Check with timeline_frames.
+    """
+    return control.perform(
+        lua_lib.snippet_duplicate_title(track, index, start_seconds, to_track), None, channel, timeout=55.0)
+
+
 class OverlayPlace(BaseModel):
     start_seconds: float = Field(ge=0, description="Where it starts, from the timeline start.")
     track: int | None = Field(None, ge=2, description="Video track; default the lowest free one above V1.")
@@ -3233,10 +4484,8 @@ def make_overlay(
     def work(_report):
         result = _write_reserved(out, reserved, lambda p: overlays.render(spec, p, ffmpeg))
         if place is not None:
-            result["placed"] = control.perform(lua_lib.snippet_append_clips([{
-                "path": result["path"], "in_seconds": 0.0, "duration_seconds": spec.frames / spec.fps,
-                "track": target_info["track"], "media": "video", "record_seconds": place.start_seconds}]),
-                None, channel, timeout=60.0)
+            result["placed"] = _place_overlay(result["path"], spec.frames / spec.fps,
+                                              target_info["track"], place, channel)
             result["next_step"] = "Look at it with timeline_frames over the overlay's time."
         else:
             result["next_step"] = ("Lay it over the edit with append_clips(clips=[{source: path, track: 2, "
@@ -3248,6 +4497,166 @@ def make_overlay(
     if job["status"] == "running":
         return _job_running(job, "drawing the overlay", "make_overlay")
     return {"status": "done", **job["result"]}
+
+
+def _place_overlay(path: str, seconds: float, track: int, place: OverlayPlace, channel: str) -> dict[str, Any]:
+    return control.perform(lua_lib.snippet_append_clips([{
+        "path": path, "in_seconds": 0.0, "duration_seconds": seconds,
+        "track": track, "media": "video", "record_seconds": place.start_seconds}]),
+        None, channel, timeout=60.0)
+
+
+def _spoken_words(plan_id: str | None, transcript_id: str | None, transcript_ids: list[str]) -> dict[str, Any]:
+    """What make_word_captions shows: the words at their timeline times, and the frame."""
+    plan, warnings = None, []
+    if plan_id:
+        plan = store.load_plan(plan_id)
+        errors = roughcut.validate_plan(plan)["errors"]
+        if errors:
+            raise ValueError("Fix these plan errors first (edit_plan): " + "; ".join(errors))
+        by_source, warnings = _plan_transcripts(plan, transcript_ids)
+        used = {captions.source_key(c.source_path) for c in plan.clips}
+        data = [d for path, d in by_source.items() if path in used]
+        if not data:
+            raise ValueError("No clip of this plan has a transcript. Run transcribe_audio on the sources "
+                             "and pass transcript_ids. " + " ".join(warnings))
+    else:
+        data = [transcripts.require_transcript(transcript_id)]
+    heard = {}
+    for d in data:
+        segments = transcripts.transcript_segments(d)
+        if any(s.text.strip() and not s.words for s in segments):
+            raise ValueError(f"The transcript of {Path(d['source_path']).name} has no word timings; run "
+                             "transcribe_audio on it again with word_timestamps=true.")
+        # Whisper starts the word after a pause too early: light it when the voice is back.
+        heard[d["source_path"]] = wordcut.heard(segments, transcripts.transcript_levels(d))
+    out: dict[str, Any] = {"warnings": warnings, "language": data[0].get("language")}
+    if plan:
+        pieces, missing = captions.timeline_pieces(plan, heard)
+        if missing:
+            warnings.append(_no_transcript_warning(plan, missing))
+        lay = fcpxml_export.layout(roughcut.plan_to_timeline_spec(plan))
+        out.update(pieces=pieces, seconds=lay.total_frames / plan.fps, until=lay.bounds[-1] / plan.fps,
+                   width=plan.width, height=plan.height, fps=plan.fps,
+                   source=plan.clips[0].source_path, title=plan.title)
+    else:
+        source = data[0]["source_path"]
+        info = analyzers.probe_media_cached(source)
+        w, h = (info.width or 0) // 2 * 2, (info.height or 0) // 2 * 2
+        if info.rotation % 180:   # an upright phone clip, stored lying down
+            w, h = h, w
+        out.update(pieces=[captions.Piece(w.start, w.end, w.text.strip())
+                           for s in heard[source] for w in s.words if w.text.strip()],
+                   seconds=info.duration_seconds, until=info.duration_seconds, width=w,
+                   height=h, fps=info.fps, source=source, title=Path(source).stem)
+    if not out["pieces"]:
+        raise ValueError("Nothing is said there; there are no captions to make.")
+    return out
+
+
+_WORD_CAPTIONS: dict[str, dict[str, Any]] = {}   # finished make_word_captions jobs, as _OVERLAYS
+
+
+@tool(WRITE_FILES, title="Make word-by-word captions")
+def make_word_captions(
+    plan_id: Annotated[str | None, Field(description="Captions for this plan's timeline; they follow its cut.")] = None,
+    transcript_id: Annotated[str | None, Field(description=(
+        "Instead of plan_id: a whole source file, at its own times."))] = None,
+    transcript_ids: Annotated[list[str] | None, Field(description="With plan_id, as in export_srt.")] = None,
+    style: Annotated[Literal["color", "box"], Field(description=(
+        "The spoken word: in the highlight color, or on a box of it."))] = "color",
+    color: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "Text [r, g, b], each 0-1. Default white."))] = None,
+    highlight: Annotated[list[float] | None, Field(min_length=3, max_length=3, description=(
+        "[r, g, b]. Default yellow; orange for the box."))] = None,
+    max_words: Annotated[int, Field(ge=1, le=12, description="Words on screen at once; 1 = one at a time.")] = 5,
+    max_lines: Annotated[int, Field(ge=1, le=3)] = 2,
+    uppercase: bool = False,
+    size: Annotated[float | None, Field(gt=0, le=0.5, description=(
+        "Font size as a fraction of the frame's shorter side. Default 0.075."))] = None,
+    position: Annotated[list[float] | None, Field(min_length=2, max_length=2, description=(
+        "Middle of the text, [x, y] in 0-1, origin bottom-left."))] = None,
+    font_path: Annotated[str | None, Field(description="A .ttf/.otf file; default a bold system font.")] = None,
+    width: Annotated[int | None, Field(ge=16, le=7680)] = None,
+    height: Annotated[int | None, Field(ge=16, le=4320)] = None,
+    fps: Annotated[float | None, Field(ge=1, le=120)] = None,
+    place: Annotated[OverlayPlace | None, Field(description=(
+        "Also lay it on the current timeline (live Resolve), where the plan or source starts; "
+        "size and fps then follow the timeline."))] = None,
+    out_path: OutPath = None,
+    overwrite: Overwrite = False,
+    wait_seconds: JobWait = 45.0,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Captions that highlight each word as it is spoken (Shorts / Reels style): a ProRes 4444 .mov with alpha.
+
+    Resolve's subtitle track cannot style one word, so this is a picture to lay over the
+    edit; for plain captions use add_subtitles, and not both at once. Needs word timings
+    (transcribe_audio records them). The file is as long as the plan or source and starts
+    with it. Drawing takes about as long as the video plays and 200 MB a minute at
+    1080p: on status='running' call again with the same arguments. The text cannot be
+    edited afterwards; after edit_plan make it again. Check the look with timeline_frames,
+    or with grab_frames on the file.
+    """
+    if (plan_id is None) == (transcript_id is None):
+        raise ValueError("Pass plan_id or transcript_id, one of them.")
+    if transcript_ids and not plan_id:
+        raise ValueError("transcript_ids goes with plan_id.")
+    said = _spoken_words(plan_id, transcript_id, list(transcript_ids or []))
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("make_word_captions needs ffmpeg on PATH.")
+    # Known before asking Resolve: once a running job has placed its file, that track is taken.
+    key = "word-captions-" + hashlib.sha1(repr(
+        [said, style, color, highlight, max_words, max_lines, uppercase, size, position, font_path, width,
+         height, fps, place, out_path]).encode()).hexdigest()[:14]
+
+    def answer(job: dict[str, Any]) -> dict[str, Any]:
+        if job["status"] == "running":
+            return _job_running(job, "drawing the captions", "make_word_captions")
+        return {"status": "done", **job["result"]}
+
+    if _jobs.is_running(key):
+        return answer(_jobs.run(key, lambda _report: None, wait_seconds))
+    target_info: dict[str, Any] = {}
+    if place is not None:
+        target_info = control.perform(
+            lua_lib.snippet_overlay_target(place.start_seconds, said["seconds"], place.track), None, channel)
+        if not target_info.get("ok"):
+            return target_info   # failed, or manual (lua_code to paste): nothing rendered yet
+    spec = word_captions.Style(
+        width=width or int(target_info.get("width") or said["width"] or 1920),
+        height=height or int(target_info.get("height") or said["height"] or 1080),
+        fps=fps or float(target_info.get("fps") or said["fps"] or 30),
+        style=style, color=tuple(color) if color else (1.0, 1.0, 1.0),
+        highlight=tuple(highlight) if highlight else ((1.0, 0.85, 0.0) if style == "color" else (0.95, 0.35, 0.2)),
+        size=size, position=tuple(position) if position else None, max_words=max_words,
+        max_lines=max_lines, uppercase=uppercase, language=said["language"], font_path=font_path)
+    done_key = f"{key} {target_info.get('timeline')}"
+    done = _WORD_CAPTIONS.get(done_key)
+    if done is not None and Path(done["path"]).is_file():
+        return {"status": "done", **done}
+    cues = word_captions.make_cues(said["pieces"], spec, said["until"])
+    if out_path:
+        out, reserved = _explicit_output(out_path, overwrite), False
+    else:
+        out, reserved = _default_output(said["source"], f"{said['title']} word captions", ".mov"), True
+
+    def work(_report):
+        result = _write_reserved(out, reserved, lambda p: word_captions.render(
+            cues, spec, said["seconds"], p, ffmpeg))
+        result["warnings"] = said["warnings"]
+        if place is not None:
+            result["placed"] = _place_overlay(result["path"], result["frames"] / spec.fps,
+                                              target_info["track"], place, channel)
+            result["next_step"] = "Look at it with timeline_frames at a few spoken moments."
+        else:
+            result["next_step"] = ("Lay it over the edit with append_clips(clips=[{source: path, track: 2, "
+                                   "media: 'video', record_seconds: 0}]) (0: where the plan or source starts).")
+        _WORD_CAPTIONS[done_key] = result
+        return result
+
+    return answer(_jobs.run(key, work, wait_seconds))
 
 
 class FusionKey(BaseModel):
@@ -3506,6 +4915,134 @@ def grade_clips(
         out["warning"] = ("No clip looks different after the grade: it may already have had these "
                           "values, or the node index is wrong. Check with timeline_frames.")
     return out
+
+
+ClipIndices = Annotated[list[Annotated[int, Field(ge=0)]] | None, Field(min_length=1, description=(
+    "0-based clip indices; omit for every clip on the track."))]
+
+
+@tool(DESTRUCTIVE, title="Grade versions")
+def grade_versions(
+    action: Literal["list", "add", "load", "rename", "delete"] = "list",
+    name: Annotated[str | None, Field(description="The version, e.g. 'warm'.")] = None,
+    new_name: Annotated[str | None, Field(description="rename only.")] = None,
+    kind: Annotated[Literal["local", "remote"], Field(description=(
+        "local: the clip's own. remote: shared by every clip of the same source."))] = "local",
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Keep several grades on a clip and switch between them. `delete` cannot be undone:
+    confirm with the user first.
+
+    To try a look without losing the grade: add a version (`current` says which one each clip
+    shows then), grade_clips or apply_lut, look with timeline_frames, load another version to
+    go back. Names are checked on every clip before anything changes, and the version a clip
+    is showing is not deleted. Version 1 is Resolve's name for the first one.
+    """
+    return control.perform(lua_lib.snippet_grade_versions(action, name, new_name, kind, track, indices),
+                           None, channel)
+
+
+@tool(DESTRUCTIVE, title="Colour groups")
+def color_groups(
+    action: Annotated[Literal["list", "assign", "unassign", "rename", "delete"], Field(description=(
+        "assign makes the group if there is none by that name."))] = "list",
+    group: Annotated[str | None, Field(description="Exact name; not for list and unassign.")] = None,
+    new_name: Annotated[str | None, Field(description="rename only.")] = None,
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Colour groups: clips of one scene or camera that share a pre-clip and post-clip grade.
+    `delete` takes the group's shared grade with it: confirm with the user first.
+
+    A clip is in one group at most: `was` names the one it left. The shared grade itself is
+    made by the user on the Color page (node editor set to Group Pre-Clip or Post-Clip).
+    """
+    return control.perform(lua_lib.snippet_color_groups(action, group, new_name, track, indices),
+                           None, channel)
+
+
+@tool(EDIT_RESOLVE, title="Colour nodes")
+def color_nodes(
+    action: Literal["list", "enable", "disable"] = "list",
+    nodes: Annotated[list[Annotated[int, Field(ge=1)]] | None, Field(description="Node numbers, from 1.")] = None,
+    label: Annotated[str | None, Field(description=(
+        "Instead of nodes: every node with this label, whatever its number on each clip."))] = None,
+    indices: ClipIndices = None,
+    track: Annotated[int, Field(ge=1)] = 1,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """List the colour nodes of clips (label, tools, LUT), or switch nodes on and off, e.g. to
+    compare with and without a look. Resolve cannot read a node's switch back: check with
+    timeline_frames.
+
+    A node missing on one clip changes nothing on any.
+    """
+    return control.perform(lua_lib.snippet_color_nodes(action, nodes, label, track, indices), None, channel)
+
+
+@tool(DESTRUCTIVE, title="Save a clip's grade")
+def save_grade(
+    index: Annotated[int, Field(ge=0, description="0-based clip index on the track.")],
+    to: Annotated[Literal["still", "drx", "lut"], Field(description=(
+        "still: in Resolve's gallery. drx: the whole grade as a file. lut: its colour as a LUT file."))] = "still",
+    track: Annotated[int, Field(ge=1)] = 1,
+    out_path: Annotated[str | None, Field(description=(
+        "drx / lut: the file; defaults to resolve-pilot's exports folder."))] = None,
+    lut_format: Annotated[Literal[tuple(lua_lib.LUT_TYPES)], Field(description=(  # type: ignore[valid-type]
+        "Cube size, or Panasonic vlt."))] = "cube33",
+    album: Annotated[str | None, Field(description="still: album, made if missing; default the current one.")] = None,
+    label: Annotated[str | None, Field(description="still: its label.")] = None,
+    overwrite: Overwrite = False,
+    channel: Channel = "auto",
+) -> dict[str, Any]:
+    """Save one clip's grade: a still in the gallery, a .drx file, or a LUT for other clips,
+    projects and programs.
+
+    A LUT holds colour only: windows, keys, blur, grain and keyframes are lost, so use drx to
+    keep the grade whole. Put a LUT on clips with apply_lut, a .drx with
+    run_lua(snippet='grade_from_drx'). A still or .drx is taken at the clip's middle on the
+    Color page, so nothing may cover the clip there; page and playhead are put back.
+    """
+    if to == "still":
+        if out_path:
+            raise ValueError("A still goes to the gallery; out_path is for to='drx' or 'lut'.")
+        return control.perform(
+            lua_lib.snippet_save_grade(index, track, to, None, lut_format, album, label), None, channel)
+    suffix = ".drx" if to == "drx" else ".vlt" if lut_format == "vlt" else ".cube"
+    target = None
+    if out_path:
+        target = Path(out_path).expanduser().absolute()
+        if target.suffix.lower() != suffix:
+            target = target.with_name(target.name + suffix)
+        if target.exists() and not overwrite:
+            raise ValueError(f"{target} already exists. Pass overwrite=true to replace it, or another out_path.")
+    # Resolve writes into a folder of ours and names a .drx itself; the file is moved from there.
+    folder = Path(tempfile.mkdtemp(prefix="grade-", dir=state_dir("exports")))
+    keep = False
+    try:
+        out = control.perform(
+            lua_lib.snippet_save_grade(index, track, to, str(folder if to == "drx" else folder / f"grade{suffix}"),
+                                       lut_format, album, label), None, channel)
+        if out.get("channel") == "manual":
+            keep, out["written_to"] = True, str(folder)
+            return out
+        made = [f for f in sorted(folder.iterdir()) if f.suffix.lower() == suffix and f.stat().st_size]
+        if not out.get("ok"):
+            return out
+        if not made:
+            return {**out, "ok": False, "error": f"Resolve reported success, but wrote no {suffix} file."}
+        if target:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        else:
+            target = _default_output(None, f"{out.get('name') or 'clip'} grade", suffix)
+        shutil.move(str(made[0]), str(target))
+        return {**out, "path": str(target), "size_bytes": target.stat().st_size}
+    finally:
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 @tool(EDIT_RESOLVE, title="Make a format version (9:16, 1:1, 4:5)")
@@ -3865,13 +5402,19 @@ _LUA_ONLY = ["bridge", "console", "manual"]  # no Studio Python path
 # Tools with a `channel` parameter default to _LIVE; tools without one need no Resolve.
 _TOOL_CHANNELS: dict[str, list[str]] = {
     "run_lua": ["bridge", "console"],
+    "reset_console": ["console"],
     "timeline_frames": ["studio", "bridge", "console"],
     "add_title": _LUA_ONLY,
     "insert_fusion_template": _LUA_ONLY,
+    "duplicate_title": _LUA_ONLY,
     "set_fusion_inputs": _LUA_ONLY,
     "inspect_fusion": _LUA_ONLY,
     "checkpoint": _LUA_ONLY,
     "grade_clips": _LUA_ONLY,
+    "grade_versions": _LUA_ONLY,
+    "color_groups": _LUA_ONLY,
+    "color_nodes": _LUA_ONLY,
+    "save_grade": _LUA_ONLY,
     "make_format_version": _LUA_ONLY,
     "manage_timelines": _LUA_ONLY,
     "edit_markers": _LUA_ONLY,
@@ -3881,6 +5424,15 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "set_transition": _LUA_ONLY,
     "clip_effects": _LUA_ONLY,
     "move_clips": _LUA_ONLY,
+    "ripple_shift": _LUA_ONLY,
+    "group_clips": _LUA_ONLY,
+    "clip_takes": _LUA_ONLY,
+    "mark_in_out": _LUA_ONLY,
+    "render_versions": _LUA_ONLY,
+    "manage_renders": _LUA_ONLY,
+    "media_pool": _LUA_ONLY,
+    "edit_media_pool": _LUA_ONLY,
+    "make_word_captions": _LUA_ONLY,   # only with place, like make_overlay
     "make_overlay": _LUA_ONLY,   # only with place; the file itself needs no Resolve
     "open_page": _LIVE + ["macos_ui"],
     "screenshot_resolve": ["macos_ui"],
@@ -3888,7 +5440,7 @@ _TOOL_CHANNELS: dict[str, list[str]] = {
     "menu_pick": ["macos_ui"],
     "open_ai_feature": ["macos_ui"],
 }
-_MACOS_ONLY = {"screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
+_MACOS_ONLY = {"reset_console", "screenshot_resolve", "send_keystroke", "menu_pick", "open_ai_feature"}
 
 _CHANNEL_NOTES = {
     "studio": "Resolve Studio's Python scripting API: direct control. Studio only.",
@@ -3925,7 +5477,10 @@ _EDITION_NOTES = {
 
 _PLATFORM_NOTES = {
     "macos_only_tools": sorted(_MACOS_ONLY),
-    "windows_linux": "No UI automation; the bridge covers live control on every OS.",
+    "windows_linux": "No UI automation and no console channel: live control is the bridge (or "
+                     "Studio's API). Resolve Free 21.1.2+ cannot run the bridge, so only pasting "
+                     "lua_code and importing timeline files are left there. On Windows the "
+                     "version is read from Resolve.exe; Free or Studio usually cannot be told.",
     "macos_permissions": "Accessibility (send_keystroke, menu_pick, open_ai_feature, page "
                          "shortcuts) and Screen Recording (screenshot_resolve). macOS checks them "
                          "against the app responsible for this server: the Python interpreter "
@@ -3982,8 +5537,8 @@ def _state_snapshot(timeout: float = STATE_TIMEOUT_SECONDS) -> dict[str, Any]:
         "connected": False,
         "next_steps": [
             "Call resolve_pilot_status for the full picture.",
-            "For live control (works in Resolve Free): setup_bridge(action='install'), then ask the "
-            "user to click Workspace > Scripts > ResolvePilotBridge in Resolve.",
+            "For live control (works in Resolve Free up to 21.1.1): setup_bridge(action='install'), "
+            "then ask the user to click Workspace > Scripts > ResolvePilotBridge in Resolve.",
             "Without it, Resolve tools return Lua for the user to paste into Workspace > Console.",
         ],
     }
@@ -4080,7 +5635,14 @@ _register_prompts()
 
 
 def main() -> None:
-    """Entry point for `python -m resolve_pilot.mcp_server` and the console script."""
+    """Entry point for `python -m resolve_pilot.mcp_server` and the console script.
+
+    `resolve-pilot selftest` tries the tools in the real Resolve instead of serving them.
+    """
+    find_mac_tools()
+    if sys.argv[1:2] == ["selftest"]:
+        from resolve_pilot import selftest
+        sys.exit(selftest.main(sys.argv[2:]))
     mcp.run()
 
 

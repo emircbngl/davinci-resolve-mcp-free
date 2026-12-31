@@ -163,6 +163,24 @@ class Sound:
         return Valley(start, max(start, end), True, start)
 
 
+def heard(segments: list[Segment], levels: list[float] | None) -> list[Segment]:
+    """The segments with word edges moved out of the pauses they were put in: after a pause
+    a word starts where the voice comes back, not up to 0.5 s early (see above). Copies;
+    without levels nothing moves."""
+    out = [Segment(s.start, s.end, s.text, [Word(w.start, w.end, w.text, w.probability) for w in s.words])
+           for s in segments]
+    sound = Sound(levels)
+    timed = [w for s in segments for w in s.words if w.end > w.start]
+    moved = [w for s in out for w in s.words if w.end > w.start]
+    for i in range(len(timed) - 1):
+        pause = sound.gap(timed[i], timed[i + 1])
+        if pause and moved[i].start < pause.start:
+            moved[i].end = pause.start
+        if pause and pause.end < timed[i + 1].end:
+            moved[i + 1].start = pause.end
+    return out
+
+
 @dataclass
 class Span:
     """One clip: words ``first``..``last`` of a segment and the cut points around them."""

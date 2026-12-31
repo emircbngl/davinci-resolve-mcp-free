@@ -22,7 +22,8 @@ def test_tool_hints_match_what_the_tools_do():
         assert ann[name]["idempotentHint"] is False, name
         assert ann[name]["readOnlyHint"] is False, name
     for name in ("run_lua", "send_keystroke", "menu_pick", "apply_lut", "remove_clips",
-                 "export_fcpxml", "export_srt", "export_timeline"):
+                 "export_fcpxml", "export_srt", "export_timeline",
+                 "grade_versions", "color_groups", "save_grade"):
         assert ann[name]["destructiveHint"] is True, name
     for name in ("probe_media", "get_plan", "get_resolve_state", "list_lua_snippets", "scan_speech"):
         assert ann[name]["readOnlyHint"] is True, name
@@ -32,7 +33,7 @@ def test_tool_hints_match_what_the_tools_do():
 # register (or a stray one) must fail here, not in an agent session.
 EXPECTED_TOOLS = {
     # session
-    "resolve_pilot_status", "get_workflow_guide", "setup_bridge",
+    "resolve_pilot_status", "get_workflow_guide", "setup_bridge", "reset_console",
     # analyze
     "probe_media", "detect_scenes", "detect_beats", "transcribe_audio", "analyze_quality",
     "scan_speech", "scan_folder",
@@ -41,24 +42,36 @@ EXPECTED_TOOLS = {
     "thumbnail_candidates",
     # plan
     "plan_from_transcript", "plan_from_scenes", "create_plan", "get_plan", "edit_plan",
+    # smart editing
+    "find_shorts", "search_transcripts", "translate_captions", "suggest_broll",
     # export
     "export_fcpxml", "export_srt", "render_preview", "export_chapters", "mix_audio", "make_overlay", "animate_clip", "keyframe_fusion",
+    # files made with ffmpeg alone
+    "sync_audio", "clean_audio", "fill_frame", "match_color", "make_proxies",
+    "convert_subtitles", "check_delivery", "make_shorts",
     # resolve
+    "duplicate_title",
     "get_resolve_state", "import_timeline", "add_markers", "add_quality_markers", "set_clip_color",
     "apply_lut", "queue_render", "render_status", "add_subtitles", "add_title", "checkpoint", "grade_clips", "make_format_version", "manage_timelines", "manage_projects", "edit_markers", "open_page", "run_lua", "list_lua_snippets", "render_lua_snippet",
     # live timeline building
     "import_media", "append_clips", "remove_clips", "insert_fusion_template",
     "list_fusion_templates", "set_fusion_inputs", "set_transition", "clip_effects", "move_clips",
+    "ripple_shift",
+    "group_clips", "clip_takes", "mark_in_out", "render_versions", "manage_renders",
+    # colour
+    "grade_versions", "color_groups", "color_nodes", "save_grade",
+    # media pool
+    "media_pool", "edit_media_pool",
     # macOS UI
     "send_keystroke", "menu_pick", "open_ai_feature",
     # inspector / tracks
     "set_clip_properties", "set_tracks", "export_timeline", "inspect_fusion",
+    "make_word_captions",
 }
 
 
 def test_server_registers_exactly_the_expected_tools():
     names = set(_annotations())
-    assert len(EXPECTED_TOOLS) == 65
     assert names == EXPECTED_TOOLS, (sorted(EXPECTED_TOOLS - names), sorted(names - EXPECTED_TOOLS))
 
 
@@ -167,6 +180,39 @@ def test_the_bridge_note_follows_the_reported_21_1_patch_releases(monkeypatch):
         assert any("setup_bridge(action='install')" in s for s in told)
         assert not any("21.1" in s for s in told)
         assert "resolve_note" not in setup and "bridge_can_start" not in setup
+
+
+def test_where_the_edition_is_unknown_the_bridge_is_not_pushed(monkeypatch):
+    # Windows and Linux: 21.2.0 used to be told to install a bridge that starts nothing.
+    from resolve_pilot import bridge, control, mcp_server, resolve_app
+    monkeypatch.setattr(control, "studio_status", lambda refresh=False: (False, "not reachable"))
+
+    def answers(version):
+        found = resolve_app.Installed(version, None)
+        monkeypatch.setattr(mcp_server, "_resolve_app", lambda: found)
+        monkeypatch.setattr(resolve_app, "installed", lambda: found)
+        return (mcp_server.resolve_pilot_status(), mcp_server.setup_bridge("install"),
+                mcp_server.setup_bridge("status"), control.perform("return 1", None))
+
+    status, install, bridge_status, action = answers("21.2.0")
+    assert not any("For hands-free control" in s for s in status["next_steps"])
+    assert any("If it is Free, the bridge cannot start" in s and "If it is Studio" in s
+               for s in status["next_steps"])
+    assert bridge.START_HINT not in status["bridge"]["detail"] + bridge_status["detail"]
+    assert install["bridge_can_start"] is None
+    assert install["instructions"].startswith("First ask the user whether this is Free or Studio")
+    assert "offer setup_bridge" not in action["note"]
+
+    status, install, bridge_status, action = answers("21.1.1")
+    assert install["bridge_can_start"] is True and "console_command" in install["resolve_note"]
+
+    status, install, bridge_status, action = answers("20.3.2")
+    assert any("For hands-free control" in s for s in status["next_steps"])
+    assert "resolve_note" not in install and bridge.START_HINT in bridge_status["detail"]
+    assert "offer setup_bridge" in action["note"]
+
+    status, install, bridge_status, action = answers(None)     # no version: ask for it first
+    assert any("version could not be read" in s for s in status["next_steps"])
 
 
 def test_resolve_from_the_app_store_starts_the_bridge_from_its_console(monkeypatch):
@@ -351,5 +397,7 @@ def test_advertised_schemas_carry_no_generated_titles():
     # came to 48.9k; 0.5.0's YouTube and audio tools raised it to 55k, 0.6.0's animation
     # tools (make_overlay, animate_clip, keyframe_fusion, add_title's animation) to 62k, 0.7.0's
     # template tools (list / insert / inspect / set) and edit tools (set_transition, clip_effects,
-    # move_clips, speed and fades) to 68k.
-    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 68_000
+    # move_clips, speed and fades) to 68k,
+    # the ffmpeg file tools (sync_audio to check_delivery) to 72k, and the media pool, colour,
+    # render, Shorts and caption tools after them to 90k.
+    assert len(_json.dumps([t["inputSchema"] for t in listed.values()])) < 92_000
