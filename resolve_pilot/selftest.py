@@ -855,10 +855,8 @@ def _(r: Run) -> None:
     r.check(clean["noise_floor_after_db"] < clean["noise_floor_before_db"] - 3, f"the noise stayed: {_short(clean)}")
 
 
-@step("picture tools", "stabilize_clip", "fill_frame", "match_color", "convert_subtitles")
+@step("picture tools", "fill_frame", "match_color", "convert_subtitles")
 def _(r: Run) -> None:
-    steady = r.do("stabilize_clip", path=r.media[WHITE_BOX], end_seconds=2, out_path=str(r.folder / "steady.mov"), overwrite=True)
-    r.notes.append(f"steadied with {steady['method']}")
     tall = r.do("fill_frame", path=r.media["red"], end_seconds=2, out_path=str(r.folder / "tall.mp4"), overwrite=True)
     info = r.do("probe_media", path=tall["path"])
     r.check((info["width"], info["height"]) == (1080, 1920), f"fill_frame made {info['width']}x{info['height']}")

@@ -1,8 +1,7 @@
-"""New files from old ones with ffmpeg: sound lined up or cleaned, shaky pictures steadied,
-wide pictures fitted to a vertical frame, small copies to edit with. Sources are only read."""
+"""New files from old ones with ffmpeg: sound lined up or cleaned, wide pictures
+fitted to a vertical frame, small copies to edit with. Sources are only read."""
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +13,6 @@ from resolve_pilot.analyzers.sync import Sync
 FRAMES = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 # dB taken off the noise, and the floor afftdn assumes until it has tracked the real one
 CLEANING = {"light": 8, "normal": 14, "strong": 24}
-SMOOTHING_SECONDS = {"light": 0.35, "normal": 0.8, "strong": 1.6}
 
 _KEEP_VIDEO = ("-map", "0:v:0", "-c:v", "copy", "-map_metadata", "0")
 # Below this over the whole take nobody sees it: under half a frame at 24 fps.
@@ -99,33 +97,6 @@ def _picture(src: Path) -> MediaInfo:
     if not info.video_codec or not info.width or not info.height:
         raise ValueError(f"{src.name} has no picture.")
     return info
-
-
-def stabilize(src: Path, out: Path, strength: str, start: float, end: float | None) -> dict[str, Any]:
-    info = _picture(src)
-    if info.hdr:
-        raise ValueError(f"{src.name} is {info.hdr.upper()} HDR. ffmpeg's stabilizer works in 8 bits, which shows "
-                         "banding there; use the Stabilization section of Resolve's Inspector instead.")
-    cut, seconds = _range(start, end, info)
-    sound = ("-map", "0:a:0?", "-c:a", "pcm_s24le")
-    smoothing = max(3, round(SMOOTHING_SECONDS[strength] * (info.fps or 30)))
-    if {"vidstabdetect", "vidstabtransform"} <= _ffmpeg.filters():
-        # The motion file is named without a folder: a Windows path cannot be written in a filter.
-        with tempfile.TemporaryDirectory(prefix="stabilize-") as tmp:
-            _ffmpeg.run([*cut, "-i", src, "-map", "0:v:0", "-vf",
-                         "vidstabdetect=shakiness=6:accuracy=15:result=motion.trf", "-f", "null", "-"],
-                        "measure the shake", cwd=tmp)
-            _ffmpeg.run([*cut, "-i", src, "-map", "0:v:0", *sound, "-vf",
-                         f"vidstabtransform=input=motion.trf:smoothing={smoothing}:optzoom=1:interpol=bicubic,"
-                         "unsharp=5:5:0.4:3:3:0", *_ffmpeg.PRORES_HQ, "-y", out.resolve()],
-                        "steady the picture", cwd=tmp)
-        method = "vidstab"
-    else:
-        _ffmpeg.run([*cut, "-i", src, "-map", "0:v:0", *sound, "-vf", "deshake=edge=mirror",
-                     *_ffmpeg.PRORES_HQ, "-y", out], "steady the picture")
-        method = "deshake"
-    return {"path": str(out), "method": method, "source_in_seconds": start,
-            "duration_seconds": round(seconds, 3), "codec": "ProRes 422 HQ"}
 
 
 def fill_graph(aspect: str, mode: str, position: float) -> str:

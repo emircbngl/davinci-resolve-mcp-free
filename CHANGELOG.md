@@ -7,7 +7,7 @@ Many of the new Resolve tools have run only against the test mock so far. `resol
 ### Added
 - `make_shorts`: from a transcript to finished vertical files in one call, without Resolve: cut, 1080x1920, word-by-word captions, -14 LUFS, and the upload check on each. Takes the stretches chosen with `find_shorts`, or plans after `edit_plan`.
 - `resolve-pilot selftest`: one command that tries the tools in the DaVinci Resolve on this computer, in a scratch project, and writes a report. It covers the tools below too, and the whole way from a transcript to a rendered Short.
-- `sync_audio`, `clean_audio`, `stabilize_clip`, `fill_frame`, `match_color`, `make_proxies`, `convert_subtitles`, `check_delivery`: files made or checked with ffmpeg alone.
+- `sync_audio`, `clean_audio`, `fill_frame`, `match_color`, `make_proxies`, `convert_subtitles`, `check_delivery`: files made or checked with ffmpeg alone.
 - `render_versions` (16:9, 9:16 and 1:1 in one call), `manage_renders`, `mark_in_out`, `clip_takes`, `group_clips`.
 - `grade_versions`, `color_groups`, `color_nodes`, `save_grade`.
 - `media_pool` and `edit_media_pool`: find unused, missing and duplicate clips, write metadata, sort into bins, link proxies.
