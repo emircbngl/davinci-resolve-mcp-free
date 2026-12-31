@@ -457,15 +457,18 @@ def _app_store_note(resolve_version: str | None) -> str:
         "channel='console' to the tools instead.")
 
 
-def _bridge_on_this_resolve(resolve_version: str | None, studio: bool,
-                            app_store: bool = False) -> tuple[bool, str | None]:
+def _bridge_on_this_resolve(resolve_version: str | None, studio: bool | None,
+                            app_store: bool = False) -> tuple[bool | None, str | None]:
     """(whether the bridge can start, what to tell the user) for the installed Resolve.
+    None instead of a yes or no: only if it is Studio, which could not be told.
 
     Free 21.1 restricts Console Lua, and each patch release so far took more away. 21.1.x
     is from user reports; 21.2.0 Free was measured by the maintainer (resolve://traps).
     The Mac App Store build does not list the installed bridge in Workspace > Scripts; it is
     started from the Console there (measured on 20.3.2 Free).
     """
+    if studio is None:
+        return _bridge_on_unknown_edition(resolve_version)
     if studio or not _version_at_least(resolve_version, 21, 1):
         return True, (_app_store_note(resolve_version) if app_store else None)
     if not resolve_app.file_bridge_possible(resolve_version, studio):
@@ -483,6 +486,43 @@ def _bridge_on_this_resolve(resolve_version: str | None, studio: bool,
         f"Resolve {resolve_version} Free: Workspace > Scripts entries do nothing from 21.1. Have "
         "the user paste setup_bridge's console_command into Workspace > Console and press Enter "
         "(reported working on 21.1.1).")
+
+
+def _bridge_on_unknown_edition(resolve_version: str | None) -> tuple[bool | None, str | None]:
+    """The same for Windows and Linux, where Free and Studio look alike from outside. What
+    21.1 took away was measured and reported on macOS only, and the note says so."""
+    if resolve_app.file_bridge_possible(resolve_version, None) is None:
+        return None, (
+            f"Resolve {resolve_version}, Free or Studio could not be told. If it is Free, the bridge "
+            "cannot start: from 21.1.2 Free, Workspace > Scripts entries start nothing and the "
+            "Console's Lua cannot reach files (measured on macOS), so do not have the user install "
+            "or start it. What works there: paste a tool's lua_code into Workspace > Console, or "
+            "use export_fcpxml with File > Import > Timeline. Driving the Console for the user is "
+            "macOS only. Resolve 20.3.x Free still runs the bridge. If it is Studio, set "
+            "Preferences > System > General > External scripting using to Local; "
+            "setup_bridge(action='install') works there too.")
+    if _version_at_least(resolve_version, 21, 1):
+        return True, (
+            f"Resolve {resolve_version}: if it is Free, Workspace > Scripts entries do nothing from "
+            "21.1. Have the user paste setup_bridge's console_command into Workspace > Console and "
+            "press Enter (reported working on 21.1.1).")
+    if resolve_version is None:
+        return True, (
+            "The installed Resolve's version could not be read. Ask the user for it before setting "
+            "up the bridge (DaVinci Resolve > About): on Free 21.1.2 and later the bridge cannot "
+            "start, and pasting lua_code into Workspace > Console or importing export_fcpxml's "
+            "file is what is left.")
+    return True, None
+
+
+def _bridge_info(br: bridge.BridgeStatus) -> dict[str, Any]:
+    """The bridge's status, without "start it" where it cannot start."""
+    info = br.to_dict()
+    if not br.running:
+        can_start, note = _bridge_on_this_resolve(*_resolve_app())
+        if not can_start:
+            info["detail"] = f"Bridge is not running. {note}"
+    return info
 
 
 @tool(READ, title="Status and capabilities")
@@ -551,7 +591,7 @@ def resolve_pilot_status() -> dict[str, Any]:
         "resolve_app_store": app_store,
         "channel": channel,
         "studio_api": {"available": studio_ok, "detail": studio_detail},
-        "bridge": br.to_dict(),
+        "bridge": _bridge_info(br),
         "console": cs.to_dict(),
         "transcription_engines": engines,
         "capabilities": {
@@ -617,7 +657,7 @@ def setup_bridge(
     answers instead (macOS): `console_ready` says whether it does. No bridge is needed then.
     """
     if action == "status":
-        return {**bridge.status().to_dict(), "console": console.status(refresh=True).to_dict()}
+        return {**_bridge_info(bridge.status()), "console": console.status(refresh=True).to_dict()}
     if action == "start":
         return _start_bridge(idle_minutes, wait_seconds)
     if action == "stop":
@@ -648,6 +688,11 @@ def setup_bridge(
     if note:
         out["bridge_can_start"] = can_start
         out["resolve_note"] = note
+    if can_start is False:
+        out["instructions"] = note
+    elif can_start is None:
+        out["instructions"] = (f"First ask the user whether this is Free or Studio. {note} "
+                               f"Only if it is Studio: {out['instructions']}")
     others = sorted(p.name for p in path.parent.glob("*.lua")
                     if p != path and "bridge" in p.name.lower() and "pilot" in p.name.lower())
     if others:
@@ -659,7 +704,7 @@ def setup_bridge(
 
 _RESOLVE_PROGRAMS = {
     "Darwin": [str(app) for app in _MAC_RESOLVE_APPS],
-    "Windows": [r"C:\Program Files\Blackmagic Design\DaVinci Resolve\Resolve.exe"],
+    "Windows": [str(resolve_app.windows_resolve_exe())],
     "Linux": ["/opt/resolve/bin/resolve"],
 }
 _BRIDGE_MENU = ["Workspace", "Scripts", "ResolvePilotBridge"]
@@ -741,7 +786,7 @@ def _start_bridge(idle_minutes: int, wait_seconds: float) -> dict[str, Any]:
     if note:
         out["resolve_note"] = note
     if not can_start:
-        out["bridge_can_start"] = False
+        out["bridge_can_start"] = can_start
         return _start_console(out, deadline)
     if len(installed) > 2 and installed[2]:   # App Store: the bridge is not in its Scripts menu
         out["left_for_user"] = [
@@ -3925,7 +3970,10 @@ _EDITION_NOTES = {
 
 _PLATFORM_NOTES = {
     "macos_only_tools": sorted(_MACOS_ONLY),
-    "windows_linux": "No UI automation; the bridge covers live control on every OS.",
+    "windows_linux": "No UI automation and no console channel: live control is the bridge (or "
+                     "Studio's API). Resolve Free 21.1.2+ cannot run the bridge, so only pasting "
+                     "lua_code and importing timeline files are left there. On Windows the "
+                     "version is read from Resolve.exe; Free or Studio usually cannot be told.",
     "macos_permissions": "Accessibility (send_keystroke, menu_pick, open_ai_feature, page "
                          "shortcuts) and Screen Recording (screenshot_resolve). macOS checks them "
                          "against the app responsible for this server: the Python interpreter "
@@ -3982,8 +4030,8 @@ def _state_snapshot(timeout: float = STATE_TIMEOUT_SECONDS) -> dict[str, Any]:
         "connected": False,
         "next_steps": [
             "Call resolve_pilot_status for the full picture.",
-            "For live control (works in Resolve Free): setup_bridge(action='install'), then ask the "
-            "user to click Workspace > Scripts > ResolvePilotBridge in Resolve.",
+            "For live control (works in Resolve Free up to 21.1.1): setup_bridge(action='install'), "
+            "then ask the user to click Workspace > Scripts > ResolvePilotBridge in Resolve.",
             "Without it, Resolve tools return Lua for the user to paste into Workspace > Console.",
         ],
     }

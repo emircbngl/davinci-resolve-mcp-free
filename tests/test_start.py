@@ -209,6 +209,14 @@ def test_a_resolve_where_the_bridge_cannot_start_is_not_clicked(world):
     assert "the bridge cannot start" in out["left_for_user"][0] and out["resolve_note"] == out["left_for_user"][0]
 
 
+def test_start_on_windows_with_an_unknown_edition_asks_instead_of_clicking(world):
+    world.resolve_running, world.macos = True, False
+    world.version, world.studio = "21.2.0", None
+    out = mcp_server.setup_bridge("start")
+    assert out["bridge_can_start"] is None and out["console_ready"] is False and world.clicks == []
+    assert "Free or Studio could not be told" in out["left_for_user"][0]
+
+
 class _Console:
     """Resolve's Console as setup_bridge sees it: usable or not, answering after a while."""
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from resolve_pilot import bridge
+from resolve_pilot import bridge, resolve_app
 from resolve_pilot.bridge import BridgeError, BridgeResult, console
 
 CHANNELS = ("auto", "studio", "bridge", "console", "manual")
@@ -120,6 +120,11 @@ def perform(
             "the instructions verbatim, or offer setup_bridge for hands-free control."
         ),
     }
+    if not resolve_app.file_bridge_possible(*resolve_app.installed()[:2]):
+        manual["note"] = (
+            "Not connected to Resolve, so nothing was changed yet. Give the user lua_code and "
+            "the instructions verbatim. Resolve Free 21.1.2 and later cannot run the bridge; "
+            "resolve_pilot_status says what else works on this machine.")
     cs = console.status()
     if cs.automatic and not cs.usable:   # the server would type this itself if it could
         manual["console"] = cs.detail
