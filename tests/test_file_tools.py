@@ -167,48 +167,13 @@ def test_clean_audio_lowers_noise_and_hum_and_keeps_the_voice(tmp_path):
     assert probe_media(out["path"]).duration_seconds == pytest.approx(12, abs=0.05)
 
 
-# ── stabilize_clip, fill_frame, make_proxies ─────────────────────────────────
+# ── fill_frame, make_proxies ─────────────────────────────────
 
 def _gray(path, n, w, h):
     raw = subprocess.run([FFMPEG, "-v", "error", "-i", str(path), "-vf", f"select=eq(n\\,{n}),scale={w}:{h}",
                           "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True)
     assert len(raw.stdout) == w * h
     return raw.stdout
-
-
-@needs_ffmpeg
-def test_stabilize_takes_out_most_of_the_shake(tmp_path):
-    # A textured still scene, seen by a camera that sways and trembles as a hand does. (With
-    # jolts of 12-25 pixels every frame, Ubuntu's ffmpeg 8.0.1 loses the scene now and then.)
-    from PIL import Image, ImageChops
-    rng, scene = random.Random(2), Image.new("L", (720, 420))
-    for cells, amount in ((6, 0.4), (24, 0.3), (90, 0.2), (240, 0.1)):
-        noise = Image.new("L", (cells, cells * 7 // 12))
-        noise.putdata([rng.randrange(256) for _ in range(noise.width * noise.height)])
-        noise = noise.resize(scene.size, Image.Resampling.BICUBIC).point(lambda v, k=amount: round(v * k))
-        scene = ImageChops.add(scene, noise)
-    scene.convert("RGB").save(tmp_path / "scene.png")
-    src = tmp_path / "shaky.mp4"
-    _ffmpeg("-loop", "1", "-framerate", "25", "-i", tmp_path / "scene.png", "-t", "3", "-vf",
-            "crop=640:360:40+9*sin(n*0.7)+3*sin(n*1.9):30+7*cos(n*0.9)", "-pix_fmt", "yuv420p", src)
-    out = _done(lambda: mcp_server.stabilize_clip(str(src), start_seconds=0.4, end_seconds=2.8))
-    assert probe_media(out["path"]).video_codec == "prores"
-    assert out["duration_seconds"] == pytest.approx(2.4)
-
-    def moved(path):
-        """Pixels the picture moves sideways from frame to frame, on average. (Pixel differences
-        would also count the sharpening and scaling, which vary with the ffmpeg version.)"""
-        columns = []
-        for n in range(15, 35):
-            f = _gray(path, n, 640, 36)
-            columns.append([sum(f[x::640]) / 36 for x in range(640)])
-        steps = []
-        for a, b in zip(columns, columns[1:]):
-            steps.append(abs(min(range(-30, 31), key=lambda d: sum(
-                abs(a[x] - b[x + d]) for x in range(30, 610)))))
-        return sum(steps) / len(steps)
-    before, after = moved(src), moved(out["path"])
-    assert before > 3 and after < before * 0.25
 
 
 @needs_ffmpeg

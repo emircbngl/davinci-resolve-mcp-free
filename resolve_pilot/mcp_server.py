@@ -9,8 +9,8 @@ Tool groups:
 - see:      grab_frames, scene_frames, read_video, screenshot_resolve (macOS)
 - plan:     plan_from_transcript, plan_from_scenes, create_plan, get_plan, edit_plan
 - export:   export_fcpxml, export_srt, render_preview
-- files:    sync_audio, clean_audio, stabilize_clip, fill_frame, match_color, make_proxies,
-            convert_subtitles, check_delivery (ffmpeg only, no Resolve)
+- files:    sync_audio, clean_audio, fill_frame, match_color, make_proxies, convert_subtitles,
+            check_delivery (ffmpeg only, no Resolve)
 - resolve:  get_resolve_state, import_timeline, add_markers, add_quality_markers,
             set_clip_color, apply_lut, queue_render, render_status, open_page, run_lua,
             list_lua_snippets, render_lua_snippet
@@ -1940,28 +1940,6 @@ def clean_audio(
                      f"{src.stem} clean", _video_suffix(src) if with_video else ".wav", out_path, overwrite,
                      wait_seconds,
                      lambda target: finishing.clean(src, target, strength, hum_hz or None, deess, with_video))
-
-
-@tool(WRITE_FILES, title="Stabilize a shaky clip")
-def stabilize_clip(
-    path: str,
-    strength: Annotated[Strength, Field(description="How long a movement must last to be kept as meant.")] = "normal",
-    start_seconds: Start = 0.0,
-    end_seconds: End = None,
-    out_path: OutPath = None,
-    overwrite: Overwrite = False,
-    wait_seconds: JobWait = 45.0,
-) -> dict[str, Any]:
-    """Steady a handheld shot: a new ProRes 422 HQ .mov with its sound.
-
-    Zooms in slightly to hide the moving edges. Give the range that is used: long files take
-    minutes. Rolling-shutter wobble stays, and hard jolts can leave a
-    jump: look at the result. HDR clips are refused (8-bit filter).
-    """
-    src = _source(path)
-    return _file_job("stabilize_clip", "steadying the picture", [src], [strength, start_seconds, end_seconds],
-                     f"{src.stem} steady", ".mov", out_path, overwrite, wait_seconds,
-                     lambda target: finishing.stabilize(src, target, strength, start_seconds, end_seconds))
 
 
 @tool(WRITE_FILES, title="Fill a vertical or square frame")
