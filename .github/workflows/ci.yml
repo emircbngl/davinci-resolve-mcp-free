@@ -8,6 +8,16 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the commit it replaced, so old runs do
+# not hold the few macOS machines. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # One pytest worker per core in every job: the suite mostly waits on the bridge.
+  PYTEST_ADDOPTS: -n auto
+
 jobs:
   linux:
     name: Python ${{ matrix.python }} · ${{ matrix.mcp }}
