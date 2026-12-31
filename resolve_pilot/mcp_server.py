@@ -1955,7 +1955,8 @@ def stabilize_clip(
     """Steady a handheld shot: a new ProRes 422 HQ .mov with its sound.
 
     Zooms in slightly to hide the moving edges. Give the range that is used: long files take
-    minutes. Rolling-shutter wobble stays. HDR clips are refused (8-bit filter).
+    minutes. Rolling-shutter wobble stays, and hard jolts can leave a
+    jump: look at the result. HDR clips are refused (8-bit filter).
     """
     src = _source(path)
     return _file_job("stabilize_clip", "steadying the picture", [src], [strength, start_seconds, end_seconds],
