@@ -27,15 +27,15 @@ _VOICE_BAND = "highpass=f=250,lowpass=f=3400"
 _FLOOR_DB = -100.0                # digital silence; also the lowest level stored
 
 
-def voice_levels(path: str | Path, timeout: float = 1800.0) -> list[float]:
-    """Voice-band RMS level in dBFS for every 10 ms of the file's audio."""
+def voice_levels(path: str | Path, timeout: float = 1800.0, band: str = _VOICE_BAND) -> list[float]:
+    """Voice-band RMS level in dBFS for every 10 ms of the file's audio (``band``: other filters)."""
     exe = shutil.which("ffmpeg")
     if not exe:
         raise RuntimeError("ffmpeg is not installed")
     p = Path(path).expanduser().resolve()
     result = subprocess.run(
         [exe, "-hide_banner", "-loglevel", "error", "-nostdin", "-vn", "-i", str(p),
-         "-af", _VOICE_BAND, "-ac", "1", "-ar", str(_RATE), "-f", "s16le", "-"],
+         "-af", band, "-ac", "1", "-ar", str(_RATE), "-f", "s16le", "-"],
         capture_output=True, timeout=timeout, check=False)
     if result.returncode != 0:
         tail = " | ".join(result.stderr.decode("utf-8", "replace").strip().splitlines()[-2:])
